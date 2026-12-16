@@ -8,6 +8,6 @@
   "observability": { "enabled": true },
   // Same database the crawler writes to; the site only reads.
   "d1_databases": [
-    { "binding": "DB", "database_name": "topfloorflats", "database_id": "REPLACE_WITH_D1_ID" }
+    { "binding": "DB", "database_name": "topfloorflats", "database_id": "d625b7d4-6931-4942-a0ac-690c81fa34de" }
   ]
 }

@@ -77,7 +77,7 @@
 {/if}
 
 <footer>
-  <p>Listings belong to the agents. Every result links to the agent's own page. <a href="https://topfloorflats-crawler.workers.dev/bot">About our crawler</a></p>
+  <p>Listings belong to the agents. Every result links to the agent's own page. <a href="https://topfloorflats-crawler.matthew-298.workers.dev/bot">About our crawler</a></p>
 </footer>
 
 <style>

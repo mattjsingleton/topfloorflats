@@ -27,22 +27,25 @@ cron (daily) ─▶ queue: agent ─▶ find sales page ─▶ fingerprint platf
 
 ## Setup
 
+Already done: D1 database `topfloorflats` (id in both `wrangler.jsonc` files) with migrations applied and Black & Blanc seeded, and the `topfloorflats-crawl` queue.
+
+Deploy (needs `npx wrangler login` once):
+
 ```sh
 cd worker && npm i
-npx wrangler d1 create topfloorflats          # put the id in worker/ and site/ wrangler.jsonc
-npx wrangler queues create topfloorflats-crawl
-npm run db:migrate
-npx wrangler secret put ADMIN_TOKEN
+npx wrangler secret put ADMIN_TOKEN            # any long random string
 npx wrangler secret put EPC_AUTH               # optional: "email:apikey" from the EPC open data site
-npm run deploy
+npm run deploy                                 # Worker + queue consumer + daily cron
 
 cd ../site && npm i && npm run deploy
 ```
 
+Future schema changes: add a file to `worker/migrations/` and run `npm run db:migrate`.
+
 ## Admin
 
 ```sh
-TOKEN=...; API=https://topfloorflats-crawler.<subdomain>.workers.dev
+TOKEN=...; API=https://topfloorflats-crawler.matthew-298.workers.dev
 
 # add an agent (search_url optional: it'll find the sales page itself)
 curl -X POST $API/admin/agents -H "authorization: Bearer $TOKEN" \

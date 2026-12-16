@@ -15,7 +15,7 @@
     {
       "binding": "DB",
       "database_name": "topfloorflats",
-      "database_id": "REPLACE_WITH_D1_ID",
+      "database_id": "d625b7d4-6931-4942-a0ac-690c81fa34de",
       "migrations_dir": "migrations"
     }
   ],
