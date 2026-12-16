@@ -264,3 +264,12 @@ describe("postcodes from wherever the page gives them", () => {
     expect(noLd.postcode).toBe("BR3");
   });
 });
+
+describe("repeated JSON-LD", () => {
+  it("prefers the address with a full postcode", () => {
+    const block = (pc: string) => `<script type="application/ld+json">{"@type":"RealEstateListing","mainEntity":{"@type":"House","address":{"streetAddress":"Albemarle Road","addressLocality":"Beckenham","postalCode":"${pc}"}}}</script>`;
+    const x = extractListing(block("BR3") + block("BR3 5JZ"), "https://a.example/p/1", undefined);
+    expect(x.address).toBe("Albemarle Road, Beckenham, BR3 5JZ");
+    expect(x.postcode).toBe("BR3 5JZ");
+  });
+});

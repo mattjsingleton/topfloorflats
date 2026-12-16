@@ -168,6 +168,7 @@ export const parsePostcode = (s?: string): string | undefined => {
   return undefined;
 };
 
+const FULL_POSTCODE = /\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b/i;
 const NOT_A_LISTING = /\b(Organization|RealEstateAgent|LocalBusiness|Corporation|WebSite|WebPage|BreadcrumbList|Person|SiteNavigationElement)\b/;
 
 /** A schema.org PostalAddress as one line, using the full postcode where the street only has
@@ -200,7 +201,11 @@ function genericFallbacks(root: HTMLElement, baseUrl: string): Extracted {
         const thing = item.mainEntity ?? item.itemOffered ?? offer?.itemOffered ?? {};
         if (offer?.price && !out.price) out.price = parsePrice(String(offer.price));
         const addr = item.address ?? thing.address;
-        if (addr && !out.address) out.address = typeof addr === "string" ? addr : formatAddress(addr);
+        if (addr) {
+          const a = typeof addr === "string" ? addr : formatAddress(addr);
+          // Pages can repeat the listing with more or less detail (Winkworth: "BR3", then "BR3 5JZ").
+          if (a && (!out.address || (!FULL_POSTCODE.test(out.address) && FULL_POSTCODE.test(a)))) out.address = a;
+        }
         // Several blocks may have a description ("Local area surrounding the property"): keep the longest.
         const desc = item.description ?? thing.description;
         if (desc && String(desc).length > (out.description?.length ?? 0)) out.description = clean(String(desc));
