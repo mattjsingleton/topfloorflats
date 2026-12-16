@@ -13,6 +13,9 @@
 
   "ai": { "binding": "AI" },
 
+  // Headless browser, only for agent sites whose listings need JavaScript (see src/render.ts).
+  "browser": { "binding": "BROWSER" },
+
   "d1_databases": [
     {
       "binding": "DB",

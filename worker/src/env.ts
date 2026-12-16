@@ -1,6 +1,10 @@
+import type { BrowserWorker } from "@cloudflare/puppeteer";
+
 export interface Env {
   DB: D1Database;
   AI: Ai;
+  /** Browser Rendering, for agent sites that only show listings via JavaScript. Optional. */
+  BROWSER?: BrowserWorker;
   CRAWL: Queue<CrawlMessage>;
   /** Workers AI text model used to write extraction specs. */
   SPEC_MODEL: string;

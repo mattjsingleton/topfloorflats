@@ -11,6 +11,7 @@
     "cf-typegen": "wrangler types"
   },
   "dependencies": {
+    "@cloudflare/puppeteer": "^2.0.1",
     "node-html-parser": "^7.0.1"
   },
   "devDependencies": {

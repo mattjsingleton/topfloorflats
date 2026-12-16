@@ -19,6 +19,7 @@ import {
   type Spec,
 } from "./spec";
 import { politeFetch } from "./fetcher";
+import { renderPage } from "./render";
 import {
   LETTINGS_URL,
   areaOutcodes,
@@ -79,7 +80,8 @@ async function askJson(env: Env, user: string): Promise<unknown> {
 
 /** Pick the agent's "properties for sale" page from its homepage links. */
 export async function findSearchUrl(env: Env, baseUrl: string): Promise<string> {
-  const { html, finalUrl } = await politeFetch(baseUrl);
+  let { html, finalUrl } = await politeFetch(baseUrl);
+  if (!/sale|buy|propert/i.test(pageLinks(html, finalUrl).join(" ")) && env.BROWSER) ({ html, finalUrl } = await renderPage(env.BROWSER, baseUrl));
   const links = parse(html)
     .querySelectorAll("a[href]")
     .map((a) => ({ text: a.textContent.replace(/\s+/g, " ").trim().slice(0, 60), href: new URL(a.getAttribute("href")!, finalUrl).toString() }))
@@ -115,7 +117,14 @@ export async function learnSpec(env: Env, searchUrl: string): Promise<LearnResul
     const fromSitemap = await learnSitemapIndex(env, index.finalUrl);
     if (fromSitemap) ({ index: indexRule, links } = fromSitemap);
   }
-  if (!indexRule || links.length < 2) throw new Error(`found only ${links.length} property links (index page, sitemap)`);
+  // Step 1c: last resort, render the page in a browser so its JavaScript can draw the listings.
+  if (links.length < 2 && env.BROWSER) {
+    const rendered = await renderPage(env.BROWSER, index.finalUrl);
+    const fromRender = await learnPageIndex(env, rendered.html, rendered.finalUrl);
+    console.log("learn: rendered index page", rendered.finalUrl, `${rendered.html.length} bytes`, fromRender ? `${fromRender.links.length} links` : "no listing links");
+    if (fromRender) ({ index: indexRule, links } = { index: { ...fromRender.index, render: true }, links: fromRender.links });
+  }
+  if (!indexRule || links.length < 2) throw new Error(`found only ${links.length} property links (index page, sitemap${env.BROWSER ? ", rendered page" : ""})`);
 
   // Step 2: field rules from sample listings, preferring ones in our area.
   const inArea = filterUrlsByArea(links, areaOutcodes(env.AREA_OUTCODES));
@@ -166,6 +175,28 @@ export async function learnSpec(env: Env, searchUrl: string): Promise<LearnResul
     const data = await learnDataFields(env, indexRule, pages.map((p) => p.url));
     console.log("learn: fields from page data scored", data?.score ?? "n/a");
     if (data && data.score > score) ({ spec, score } = data);
+  }
+  // Step 2c: on a site whose index needed a browser, the listing pages may too.
+  if (score < PASS_SCORE && indexRule.render && env.BROWSER) {
+    const rendered = [] as Array<{ url: string; html: string }>;
+    for (const p of pages.slice(0, 2)) {
+      try {
+        const r = await renderPage(env.BROWSER, p.url);
+        rendered.push({ url: r.finalUrl, html: r.html });
+      } catch {
+        /* skip */
+      }
+    }
+    if (rendered.length >= 2) {
+      const f2 = (await askJson(
+        env,
+        `Two property pages from the same site. Write ONLY the "fields" part as {"fields": {...}}.\n\nPAGE 1 ${rendered[0].url}\n${slimHtml(rendered[0].html, 14_000)}\n\nPAGE 2 ${rendered[1].url}\n${slimHtml(rendered[1].html, 8_000)}`,
+      ).catch(() => ({}))) as { fields?: Spec["fields"] };
+      const viaBrowser: Spec = { ...spec, renderListings: true, fields: f2.fields ?? {} };
+      const s2 = scoreSpec(rendered.map((p) => extractListing(p.html, p.url, viaBrowser)));
+      console.log("learn: fields from rendered listings scored", s2);
+      if (s2 > score) ({ spec, score } = { spec: viaBrowser, score: s2 });
+    }
   }
   if (!isSpec(spec)) throw new Error("invalid spec");
   return { spec, score, samples: pages.length };
@@ -338,7 +369,7 @@ async function learnDataFields(env: Env, index: Spec["index"], urls: string[]): 
 export async function specWorksFor(env: Env, spec: Spec, searchUrl: string): Promise<boolean> {
   let links: string[];
   try {
-    links = filterUrlsByArea(await collectLinks(spec, searchUrl), areaOutcodes(env.AREA_OUTCODES));
+    links = filterUrlsByArea(await collectLinks(spec, searchUrl, env.BROWSER), areaOutcodes(env.AREA_OUTCODES));
   } catch {
     return false;
   }
@@ -346,7 +377,7 @@ export async function specWorksFor(env: Env, spec: Spec, searchUrl: string): Pro
   const samples = [];
   for (const url of links.slice(0, 2)) {
     try {
-      const p = await fetchListing(url, spec);
+      const p = await fetchListing(url, spec, env.BROWSER);
       samples.push(extractListing(p.doc, p.url, spec));
     } catch {
       /* counts as a miss */

@@ -35,12 +35,16 @@ export interface Spec {
     nextSelector?: string;
     /** Follow the index page's own pagination links (page 2, 3, ...), as far as robots.txt allows. */
     paginate?: boolean;
+    /** The index page only shows its listings once JavaScript runs: render it in a browser. */
+    render?: boolean;
     maxPages?: number;
   };
   /** Optional: read each listing from a JSON data URL instead of its HTML page, made by regex
    *  replacement on the listing URL (e.g. Gatsby's /page-data/<path>/page-data.json). Field rules
    *  then use selector "#data", attr "json" and a jsonPath. */
   dataUrl?: { find: string; replace: string };
+  /** Listing pages only show their details once JavaScript runs: render each in a browser. */
+  renderListings?: boolean;
   fields: Partial<Record<FieldName, FieldRule>>;
 }
 

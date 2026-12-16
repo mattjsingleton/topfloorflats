@@ -4,6 +4,7 @@ import { Blocked, Gone, politeFetch, sha256 } from "./fetcher";
 import { fingerprint } from "./fingerprint";
 import { PASS_SCORE, findSearchUrl, learnSpec, specWorksFor } from "./learn";
 import { areaOutcodes, collectLinks, fetchListing, filterUrlsByArea, pageLinks, townInArea, urlGroups } from "./discover";
+import { renderPage } from "./render";
 import { classify, combineTop, isConfident, reliableFloor, type ClefModel } from "./classify";
 import { epcSaysTop, lookupBuilding } from "./epc";
 
@@ -122,7 +123,7 @@ async function crawlAgent(env: Env, agentId: number) {
     return;
   }
 
-  const links = new Set(filterUrlsByArea(await collectLinks(spec, searchUrl), areaOutcodes(env.AREA_OUTCODES)));
+  const links = new Set(filterUrlsByArea(await collectLinks(spec, searchUrl, env.BROWSER), areaOutcodes(env.AREA_OUTCODES)));
 
   if (!links.size) {
     // Spec stopped matching, probably a redesign. Relearn on the next run.
@@ -147,7 +148,7 @@ async function crawlAgent(env: Env, agentId: number) {
   );
 
   // Stagger listing fetches 3s apart; sendBatch takes at most 100 messages.
-  const queued = seen.filter((u) => !resting.has(u)).slice(0, MAX_LISTINGS_PER_AGENT);
+  const queued = seen.filter((u) => !resting.has(u)).slice(0, spec.renderListings ? MAX_RENDERED_LISTINGS_PER_AGENT : MAX_LISTINGS_PER_AGENT);
   for (let i = 0; i < queued.length; i += 100) {
     await env.CRAWL.sendBatch(queued.slice(i, i + 100).map((url, j) => ({ body: { type: "listing" as const, agentId, url }, delaySeconds: Math.min((i + j) * 3, 900) })));
   }
@@ -155,6 +156,8 @@ async function crawlAgent(env: Env, agentId: number) {
 }
 
 const MAX_LISTINGS_PER_AGENT = 300;
+/** Rendering a listing takes a few seconds of browser time, so fewer per crawl. */
+const MAX_RENDERED_LISTINGS_PER_AGENT = 40;
 
 function inArea(env: Env, x: Extracted): boolean {
   const areas = areaOutcodes(env.AREA_OUTCODES);
@@ -170,7 +173,7 @@ async function processListing(env: Env, agentId: number, url: string) {
   const spec = await loadSpec(env, agent?.spec_id ?? null);
   let page: { doc: string; url: string };
   try {
-    page = await fetchListing(url, spec);
+    page = await fetchListing(url, spec, env.BROWSER);
   } catch (e) {
     // Sold and withdrawn listings can linger in sitemaps; their pages 404.
     if (e instanceof Gone) await env.DB.prepare("UPDATE listings SET removed_at = datetime('now') WHERE url = ? AND removed_at IS NULL").bind(url).run();
@@ -286,10 +289,10 @@ async function admin(req: Request, env: Env, url: URL): Promise<Response> {
     await env.DB.prepare("UPDATE listings SET removed_at = datetime('now') WHERE agent_id IN (SELECT id FROM agents WHERE base_url = ?)").bind(String(body.base_url)).run();
     return json({ ok: true });
   }
-  // What the crawler sees at a URL: for working out why an agent is broken.
+  // What the crawler sees at a URL, fetched or rendered: for working out why an agent is broken.
   if (url.pathname === "/admin/probe" && req.method === "POST") {
     const target = String(body.url);
-    const page = await politeFetch(target);
+    const page = body.render ? await renderPage(env.BROWSER, target) : await politeFetch(target);
     const links = pageLinks(page.html, page.finalUrl);
     return json({
       finalUrl: page.finalUrl,

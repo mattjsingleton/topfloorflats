@@ -3,7 +3,9 @@
 // drawn by JavaScript; and from each listing's HTML, or its JSON data URL.
 
 import { parse } from "node-html-parser";
+import type { BrowserWorker } from "@cloudflare/puppeteer";
 import { Blocked, politeFetch, robotsSitemaps } from "./fetcher";
+import { renderPage } from "./render";
 import { extractIndexLinks, jsonToHtml, matchesLinkPattern, safeRegex, toDataUrl, type Spec } from "./spec";
 
 const MAX_CHILD_SITEMAPS = 10;
@@ -224,7 +226,7 @@ export function shapeRegex(shape: string): string {
 }
 
 /** Listing URLs for an agent, from its index page(s) or its sitemap, as the spec says. Never lettings pages. */
-export async function collectLinks(spec: Spec, searchUrl: string): Promise<string[]> {
+export async function collectLinks(spec: Spec, searchUrl: string, browser?: BrowserWorker): Promise<string[]> {
   const isLetting = (u: string) => {
     try {
       return LETTINGS_URL.test(new URL(u).pathname);
@@ -232,11 +234,11 @@ export async function collectLinks(spec: Spec, searchUrl: string): Promise<strin
       return true;
     }
   };
-  return (await collectAllLinks(spec, searchUrl)).filter((u) => !isLetting(u));
+  return (await collectAllLinks(spec, searchUrl, browser)).filter((u) => !isLetting(u));
 }
 
-async function collectAllLinks(spec: Spec, searchUrl: string): Promise<string[]> {
-  const get = (u: string) => politeFetch(u);
+async function collectAllLinks(spec: Spec, searchUrl: string, browser?: BrowserWorker): Promise<string[]> {
+  const get = (u: string) => (spec.index.render ? renderPage(browser, u) : politeFetch(u));
   const links = new Set<string>();
   if (spec.index.sitemap) {
     const pattern = safeRegex(spec.index.linkPattern);
@@ -287,7 +289,11 @@ async function collectAllLinks(spec: Spec, searchUrl: string): Promise<string[]>
 }
 
 /** A listing as a document the spec's field rules can read: its HTML, or its JSON data wrapped as #data. */
-export async function fetchListing(url: string, spec?: Spec): Promise<{ doc: string; url: string }> {
+export async function fetchListing(url: string, spec?: Spec, browser?: BrowserWorker): Promise<{ doc: string; url: string }> {
+  if (spec?.renderListings) {
+    const { html, finalUrl } = await renderPage(browser, url);
+    return { doc: html, url: finalUrl };
+  }
   const dataUrl = toDataUrl(url, spec);
   if (dataUrl) {
     const { html } = await politeFetch(dataUrl);
