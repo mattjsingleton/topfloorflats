@@ -13,7 +13,36 @@ export const FLOOR_OPTIONS = {
   third: "Third floor",
   fourth: "Fourth floor",
   fifth_plus: "Fifth floor or higher",
-  not_stated: "The floor is not stated in the text or on the floorplan",
+  not_stated: "No floor is named in the text or labelled on the floorplan ('top floor' on its own does not name a floor)",
+} as const;
+
+/** The questions Clef answers for every listing. Measured with /admin/evaluate on
+ *  test/known-listings.json (tuning set) and test/holdout-listings.json (holdout). */
+export const QUESTIONS = {
+  is_flat: {
+    type: "noul",
+    instructions: "Is this property a flat, apartment, maisonette or penthouse (rather than a house or bungalow)?",
+  },
+  floor: {
+    type: "choice",
+    instructions:
+      "Which floor of the building is the flat on? Answer only from a floor that is named in the text (e.g. 'second floor flat', 'third and top floor') or labelled on the floorplan image (e.g. 'Third Floor'). Words like 'top floor', 'upper floor', 'uppermost' or 'penthouse' do not name a floor, so on their own they mean not_stated. For a maisonette over several floors, choose its highest floor.",
+    criteria: FLOOR_OPTIONS,
+  },
+  stated_top: {
+    type: "noul",
+    instructions:
+      "Does the listing explicitly say that this flat is on the top floor (e.g. 'top floor flat', 'third and top floor', 'uppermost floor', 'penthouse')? It must describe this flat: a different flat, a communal roof terrace or a room in a house being on the top floor does not count.",
+  },
+  top_floor: {
+    type: "noul",
+    instructions:
+      "Is this flat on the top floor of its building, with no other flat or storey above it, only roof or loft? Evidence for yes: the listing says this flat is on the top or uppermost floor; loft access or sole use of the loft; vaulted or sloping ceilings, skylights, Velux windows or eaves storage; or storey arithmetic, such as a second floor flat in a three-storey building. Evidence for no: a lower floor in a taller building, or another flat above it. A floor number on its own (such as 'Third Floor' on a floorplan) does not show whether it is the top floor. If the property is a house or bungalow, answer no.",
+    criteria: {
+      true: "Top floor: nothing but roof or loft above it.",
+      false: "Another flat or floor is above it, or it is a house.",
+    },
+  },
 } as const;
 
 export interface Classification {
@@ -28,7 +57,15 @@ type ClefAnswer =
   | { type: "noul"; noul: number }
   | { type: "choice"; choice: string; probabilities: Record<string, number>; confidence: number };
 
-export async function classify(env: Env, listing: Extracted): Promise<Classification> {
+export type ClefModel = "clef" | "clef-flash";
+
+/** Each Clef variant is its own Workers AI model, and its `model` field must match the ID. */
+export function clefModelId(model: string): `@cf/cloudflare/${ClefModel}` {
+  if (model !== "clef" && model !== "clef-flash") throw new Error(`unknown CLEF_MODEL "${model}" (use clef or clef-flash)`);
+  return `@cf/cloudflare/${model}`;
+}
+
+export async function classify(env: Env, listing: Extracted, model: ClefModel = env.CLEF_MODEL): Promise<Classification> {
   const images = [];
   if (listing.floorplan) {
     const img = await fetchImageBase64(listing.floorplan).catch(() => undefined);
@@ -45,36 +82,11 @@ export async function classify(env: Env, listing: Extracted): Promise<Classifica
     floorplan_attached: images.length > 0,
   };
 
-  const res = (await env.AI.run("@cf/cloudflare/clef" as never, {
-    model: env.CLEF_MODEL,
+  const res = (await env.AI.run(clefModelId(model) as never, {
+    model,
     state,
     ...(images.length ? { images } : {}),
-    questions: {
-      is_flat: {
-        type: "noul",
-        instructions: "Is this property a flat, apartment, maisonette or penthouse (rather than a house or bungalow)?",
-      },
-      floor: {
-        type: "choice",
-        instructions:
-          "Which floor of the building is the flat's main living floor on? Use floor names in the text and labels on the floorplan image (e.g. 'Third Floor').",
-        criteria: FLOOR_OPTIONS,
-      },
-      stated_top: {
-        type: "noul",
-        instructions:
-          "Does the listing explicitly say the flat is on the top floor (e.g. 'top floor', 'penthouse', 'top-floor apartment', 'occupies the upper floors', 'no one above')?",
-      },
-      top_floor: {
-        type: "noul",
-        instructions:
-          "Taking all evidence together (text, floorplan, mentions of loft access, skylights, sloping ceilings, roof terrace, being the uppermost storey), is this flat on the top floor of its building, with no other flat above it?",
-        criteria: {
-          true: "Top floor: nothing but roof or loft above it.",
-          false: "Another flat or floor is above it, or it is a house.",
-        },
-      },
-    },
+    questions: QUESTIONS,
   } as never)) as unknown as { answers: Record<string, ClefAnswer> };
 
   const a = res.answers;
@@ -88,6 +100,15 @@ export async function classify(env: Env, listing: Extracted): Promise<Classifica
     topClef: noul("top_floor"),
   };
 }
+
+/** The floor, if Clef is sure enough of it to compare with EPC data or show on the site.
+ *  Unnamed floors come back as a low-confidence spread over options, often "fifth_plus". */
+export function reliableFloor(c: Pick<Classification, "floorLabel" | "floorConfidence">): keyof typeof FLOOR_OPTIONS {
+  return c.floorConfidence >= 0.5 ? c.floorLabel : "not_stated";
+}
+
+/** A top-floor probability far enough from 0.5 to act on. The site shows ≥ 0.7. */
+export const isConfident = (p: number) => p >= 0.7 || p <= 0.3;
 
 /** Combine Clef's view, an explicit "top floor" statement and the EPC register. */
 export function combineTop(c: Pick<Classification, "statedTop" | "topClef">, epcTop: boolean | null): number {

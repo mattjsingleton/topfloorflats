@@ -54,8 +54,10 @@ curl -X POST $API/admin/agents -H "authorization: Bearer $TOKEN" \
 # crawl one agent now, or all
 curl -X POST $API/admin/crawl -H "authorization: Bearer $TOKEN" -d '{"agentId":1}'
 
-# measure Clef on listings with a known answer
+# measure Clef on listings with a known answer (tuning set, then the holdout set it wasn't tuned on).
+# Add "model":"clef" to the JSON body to try the bigger model without redeploying.
 curl -X POST $API/admin/evaluate -H "authorization: Bearer $TOKEN" -d @worker/test/known-listings.json
+curl -X POST $API/admin/evaluate -H "authorization: Bearer $TOKEN" -d @worker/test/holdout-listings.json
 
 # agent status / found flats
 curl $API/api/agents
@@ -67,7 +69,7 @@ curl "$API/api/listings?min=0.7&maxPrice=325000"
 | var | default | |
 |---|---|---|
 | `AREA_OUTCODES` | `BR3,BR2,SE20,SE26` | postcode districts to keep |
-| `CLEF_MODEL` | `clef-flash` | switch to `clef` if accuracy needs it |
+| `CLEF_MODEL` | `clef-flash` | `clef-flash` or `clef` (calls `@cf/cloudflare/<model>`); switch to `clef` if accuracy needs it |
 | `SPEC_MODEL` | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | model that writes specs |
 
 ## Known limits / next steps

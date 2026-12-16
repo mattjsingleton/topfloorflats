@@ -3,7 +3,7 @@ import { extractIndexLinks, extractListing, type Extracted, type Spec } from "./
 import { Blocked, politeFetch, sha256 } from "./fetcher";
 import { fingerprint } from "./fingerprint";
 import { findSearchUrl, learnSpec, specWorksFor } from "./learn";
-import { classify, combineTop } from "./classify";
+import { classify, combineTop, isConfident, reliableFloor, type ClefModel } from "./classify";
 import { epcSaysTop, lookupBuilding } from "./epc";
 
 interface AgentRow {
@@ -23,11 +23,11 @@ export default {
   async fetch(req, env): Promise<Response> {
     const url = new URL(req.url);
     try {
-      if (url.pathname === "/api/listings") return listings(env, url);
+      if (url.pathname === "/api/listings") return await listings(env, url);
       if (url.pathname === "/api/agents") return json((await env.DB.prepare("SELECT id, name, base_url, platform, status, last_crawled, last_error FROM agents ORDER BY name").all()).results);
       if (url.pathname.startsWith("/admin/")) {
         if (!env.ADMIN_TOKEN || req.headers.get("authorization") !== `Bearer ${env.ADMIN_TOKEN}`) return json({ error: "unauthorised" }, 401);
-        return admin(req, env, url);
+        return await admin(req, env, url);
       }
       if (url.pathname === "/bot") return new Response(BOT_PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
       return json({ ok: true, routes: ["/api/listings", "/api/agents", "/bot"] });
@@ -178,7 +178,7 @@ async function processListing(env: Env, agentId: number, url: string) {
     c = await classify(env, x);
     if (c.isFlat >= 0.5 && x.address) {
       const building = await lookupBuilding(env, x.address, x.postcode).catch(() => undefined);
-      epcTop = epcSaysTop(building, c.floorLabel);
+      epcTop = epcSaysTop(building, reliableFloor(c));
       epcFloor = building?.maxFloor != null ? `max floor ${building.maxFloor} (${building.certificates} certs)` : null;
     }
   }
@@ -204,7 +204,7 @@ async function processListing(env: Env, agentId: number, url: string) {
       x.description?.slice(0, 8000) ?? null,
       x.floorplan ?? null,
       x.image ?? null,
-      c?.floorLabel ?? null,
+      c ? reliableFloor(c) : null,
       c && c.isFlat >= 0.5 ? combineTop(c, epcTop) : null,
       c?.topClef ?? null,
       c?.statedTop ?? null,
@@ -260,15 +260,44 @@ async function admin(req: Request, env: Env, url: URL): Promise<Response> {
     return json({ ok: true });
   }
   // Run the classifier on hand-supplied listings with a known answer, to measure accuracy.
+  // body.model ("clef" | "clef-flash") overrides CLEF_MODEL for this run only.
   if (url.pathname === "/admin/evaluate" && req.method === "POST") {
-    const items = (body.items ?? []) as Array<Extracted & { id: string; expectedTop: boolean }>;
+    const items = (body.items ?? []) as Array<Extracted & { id: string; expectedTop: boolean; expectedFloor?: string }>;
+    const model: ClefModel = body.model === "clef" || body.model === "clef-flash" ? body.model : env.CLEF_MODEL;
     const out = [];
     for (const it of items) {
-      const c = await classify(env, it);
+      const c = await classify(env, it, model);
       const p = combineTop(c, null);
-      out.push({ id: it.id, expectedTop: it.expectedTop, top: p, floor: c.floorLabel, statedTop: c.statedTop, isFlat: c.isFlat, correct: p >= 0.5 === it.expectedTop });
+      out.push({
+        id: it.id,
+        expectedTop: it.expectedTop,
+        top: p,
+        topClef: c.topClef,
+        statedTop: c.statedTop,
+        floor: c.floorLabel,
+        floorConfidence: c.floorConfidence,
+        floorUsed: reliableFloor(c),
+        floorCorrect: it.expectedFloor ? reliableFloor(c) === it.expectedFloor : undefined,
+        isFlat: c.isFlat,
+        confident: isConfident(p),
+        correct: p >= 0.5 === it.expectedTop,
+      });
     }
-    return json({ accuracy: out.filter((o) => o.correct).length / Math.max(out.length, 1), model: env.CLEF_MODEL, results: out });
+    const n = Math.max(out.length, 1);
+    const sure = out.filter((o) => o.confident);
+    const shown = out.filter((o) => o.top >= 0.7);
+    return json({
+      model,
+      accuracy: out.filter((o) => o.correct).length / n,
+      confidentAccuracy: sure.filter((o) => o.correct).length / Math.max(sure.length, 1),
+      coverage: sure.length / n,
+      // The floor the pipeline actually uses (for EPC and display), against hand labels.
+      floorAccuracy: out.filter((o) => o.floorCorrect).length / Math.max(out.filter((o) => o.floorCorrect !== undefined).length, 1),
+      // What the site would show (top ≥ 0.7): how many are really top floor, and how many top-floor flats it finds.
+      sitePrecision: shown.filter((o) => o.expectedTop).length / Math.max(shown.length, 1),
+      siteRecall: shown.filter((o) => o.expectedTop).length / Math.max(out.filter((o) => o.expectedTop).length, 1),
+      results: out,
+    });
   }
   return json({ error: "not found" }, 404);
 }
