@@ -2,6 +2,8 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "topfloorflats-crawler",
   "main": "src/index.ts",
+  // Pinned to the personal Cloudflare account so a deploy never lands in another account.
+  "account_id": "2983ee975deb75d1ac086c30cca1f02d",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },

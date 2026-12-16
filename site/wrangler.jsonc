@@ -2,6 +2,8 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "topfloorflats-site",
   "main": ".svelte-kit/cloudflare/_worker.js",
+  // Pinned to the personal Cloudflare account so a deploy never lands in another account.
+  "account_id": "2983ee975deb75d1ac086c30cca1f02d",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
   "assets": { "binding": "ASSETS", "directory": ".svelte-kit/cloudflare" },
