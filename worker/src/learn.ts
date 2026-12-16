@@ -202,9 +202,15 @@ async function learnDataFields(env: Env, index: Spec["index"], urls: string[]): 
   return { spec, score };
 }
 
-/** Does an existing platform spec already work for this agent? */
+/** Does an existing platform spec already work for this agent? Any failure (e.g. its sitemap path
+ *  doesn't exist on this domain) just means no, so the agent goes on to learn its own spec. */
 export async function specWorksFor(env: Env, spec: Spec, searchUrl: string): Promise<boolean> {
-  const links = filterUrlsByArea(await collectLinks(spec, searchUrl), areaOutcodes(env.AREA_OUTCODES));
+  let links: string[];
+  try {
+    links = filterUrlsByArea(await collectLinks(spec, searchUrl), areaOutcodes(env.AREA_OUTCODES));
+  } catch {
+    return false;
+  }
   if (links.length < 2) return false;
   const samples = [];
   for (const url of links.slice(0, 2)) {

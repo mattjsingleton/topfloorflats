@@ -69,6 +69,15 @@ describe("learnSpec on a JavaScript-only (Gatsby) site", () => {
   });
 });
 
+describe("reusing a platform spec on another agent", () => {
+  it("says no, rather than failing, when the spec's sitemap isn't on this domain", async () => {
+    vi.stubGlobal("fetch", fakeFetch({ [PLAIN_ORIGIN]: PLAIN_SITE }).fn);
+    const { env } = fakeEnv([]);
+    const spec = { version: 1 as const, index: { sitemap: "/sitemap-pages.xml", linkPattern: "/property-for-sale/" }, dataUrl: GATSBY_PAGE_DATA, fields: {} };
+    expect(await specWorksFor(env, spec, `${PLAIN_ORIGIN}/sales/`)).toBe(false);
+  });
+});
+
 describe("learnSpec on a plain HTML site", () => {
   it("learns from the index page and listing HTML without touching sitemaps", async () => {
     const f = fakeFetch({ [PLAIN_ORIGIN]: PLAIN_SITE });
