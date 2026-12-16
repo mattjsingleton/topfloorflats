@@ -168,6 +168,21 @@ export const parsePostcode = (s?: string): string | undefined => {
   return undefined;
 };
 
+const NOT_A_LISTING = /\b(Organization|RealEstateAgent|LocalBusiness|Corporation|WebSite|WebPage|BreadcrumbList|Person|SiteNavigationElement)\b/;
+
+/** A schema.org PostalAddress as one line, using the full postcode where the street only has
+ *  the district ("Manor Road, Beckenham, BR3" + "BR3 5LE" → "Manor Road, Beckenham, BR3 5LE"). */
+export function formatAddress(a: { streetAddress?: string; addressLocality?: string; postalCode?: string }): string | undefined {
+  let street = (a.streetAddress ?? "").trim();
+  const pc = (a.postalCode ?? "").trim().toUpperCase();
+  const outcode = pc.split(/\s+/)[0];
+  if (pc && outcode && new RegExp(`[,\\s]${outcode}$`, "i").test(street) && pc !== outcode) street = street.slice(0, -outcode.length).replace(/[,\s]+$/, "");
+  const parts = [street];
+  if (a.addressLocality && !street.toLowerCase().includes(a.addressLocality.toLowerCase())) parts.push(a.addressLocality);
+  if (pc && !street.toUpperCase().includes(pc)) parts.push(pc);
+  return parts.filter(Boolean).join(", ") || undefined;
+}
+
 /** Generic signals most agent sites expose regardless of template. */
 function genericFallbacks(root: HTMLElement, baseUrl: string): Extracted {
   const out: Extracted = {};
@@ -176,16 +191,16 @@ function genericFallbacks(root: HTMLElement, baseUrl: string): Extracted {
       const data = JSON.parse(s.textContent);
       for (const item of Array.isArray(data) ? data : [data, ...(data["@graph"] ?? [])]) {
         if (!item || typeof item !== "object") continue;
-        // The property itself may be nested (RealEstateListing → mainEntity / itemOffered).
-        const thing = item.mainEntity ?? item.itemOffered ?? {};
+        // The agent's own details (office address, logo) sit alongside the listing: skip them.
+        if (NOT_A_LISTING.test([item["@type"]].flat().join(" "))) continue;
         // Offers come nested ("offers": {...}) or as their own @graph item ({"@type": "Offer"}).
         const offers = item.offers ?? item.offer ?? (item["@type"] === "Offer" ? item : undefined);
         const offer = Array.isArray(offers) ? offers[0] : offers;
+        // The property itself may be nested (RealEstateListing → mainEntity, or offers → itemOffered).
+        const thing = item.mainEntity ?? item.itemOffered ?? offer?.itemOffered ?? {};
         if (offer?.price && !out.price) out.price = parsePrice(String(offer.price));
         const addr = item.address ?? thing.address;
-        if (addr && !out.address) {
-          out.address = typeof addr === "string" ? addr : [addr.streetAddress, addr.addressLocality, addr.postalCode].filter(Boolean).join(", ") || undefined;
-        }
+        if (addr && !out.address) out.address = typeof addr === "string" ? addr : formatAddress(addr);
         // Several blocks may have a description ("Local area surrounding the property"): keep the longest.
         const desc = item.description ?? thing.description;
         if (desc && String(desc).length > (out.description?.length ?? 0)) out.description = clean(String(desc));

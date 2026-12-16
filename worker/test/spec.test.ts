@@ -3,6 +3,7 @@ import {
   GATSBY_PAGE_DATA,
   extractIndexLinks,
   extractListing,
+  formatAddress,
   getPath,
   isForSale,
   isGatsby,
@@ -230,5 +231,22 @@ describe("pages with several JSON-LD blocks", () => {
   it("falls back to the listing's block: nested address, longest description, floorplan", () => {
     const x = extractListing(html, "https://a.example/p/1", undefined);
     expect(x).toMatchObject({ price: 1800000, address: "Copers Cope Road, Beckenham, BR3 1NR", postcode: "BR3 1NR", bedrooms: 5, description: desc, floorplan: "https://a.example/fp/1.jpg" });
+  });
+});
+
+describe("JSON-LD from the agent, not the listing", () => {
+  it("ignores the agent's office address and finds the listing's under offers.itemOffered", () => {
+    const html = `<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"RealEstateAgent","name":"Charles Eden","address":{"@type":"PostalAddress","streetAddress":"1 Kelsey Park Road","addressLocality":"Beckenham","postalCode":"BR3 6LH"}},{"@type":"WebSite","name":"Charles Eden"}]}</script>
+      <script type="application/ld+json">{"@type":"RealEstateListing","name":"1 bed flat","offers":{"@type":"Offer","price":"310000","itemOffered":{"@type":"House","address":{"@type":"PostalAddress","streetAddress":"Manor Road, Beckenham, BR3","postalCode":"BR3 5LE"}}}}</script>`;
+    const x = extractListing(html, "https://charleseden.co.uk/property-for-sale/manor-road-beckenham-br3-6", undefined);
+    expect(x.address).toBe("Manor Road, Beckenham, BR3 5LE");
+    expect(x.postcode).toBe("BR3 5LE");
+    expect(x.price).toBe(310000);
+  });
+  it("formats postal addresses without repeating parts", () => {
+    expect(formatAddress({ streetAddress: "Copers Cope Road", addressLocality: "Beckenham", postalCode: "BR3 1NR" })).toBe("Copers Cope Road, Beckenham, BR3 1NR");
+    expect(formatAddress({ streetAddress: "Manor Road, Beckenham, BR3", postalCode: "BR3 5LE" })).toBe("Manor Road, Beckenham, BR3 5LE");
+    expect(formatAddress({ streetAddress: "Manor Road, Beckenham, BR3", postalCode: "BR3" })).toBe("Manor Road, Beckenham, BR3");
+    expect(formatAddress({})).toBeUndefined();
   });
 });
