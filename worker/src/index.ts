@@ -1,8 +1,9 @@
 import type { CrawlMessage, Env } from "./env";
-import { extractIndexLinks, extractListing, type Extracted, type Spec } from "./spec";
-import { Blocked, politeFetch, sha256 } from "./fetcher";
+import { extractListing, type Extracted, type Spec } from "./spec";
+import { Blocked, Gone, politeFetch, sha256 } from "./fetcher";
 import { fingerprint } from "./fingerprint";
-import { findSearchUrl, learnSpec, specWorksFor } from "./learn";
+import { PASS_SCORE, findSearchUrl, learnSpec, specWorksFor } from "./learn";
+import { areaOutcodes, collectLinks, fetchListing, filterUrlsByArea } from "./discover";
 import { classify, combineTop, isConfident, reliableFloor, type ClefModel } from "./classify";
 import { epcSaysTop, lookupBuilding } from "./epc";
 
@@ -48,7 +49,7 @@ export default {
         msg.ack();
       } catch (e) {
         console.error(msg.body, e);
-        if (e instanceof Blocked) msg.ack();
+        if (e instanceof Blocked || e instanceof Gone) msg.ack();
         else msg.retry({ delaySeconds: 300 });
       }
     }
@@ -71,14 +72,14 @@ async function setAgent(env: Env, id: number, fields: Record<string, unknown>) {
 }
 
 /** Make sure the agent has a working spec, learning or reusing one if needed. */
-async function ensureSpec(env: Env, agent: AgentRow): Promise<Spec> {
+async function ensureSpec(env: Env, agent: AgentRow): Promise<{ spec: Spec; searchUrl: string }> {
   let searchUrl = agent.search_url;
   if (!searchUrl) {
     searchUrl = await findSearchUrl(env, agent.base_url);
     await setAgent(env, agent.id, { search_url: searchUrl });
   }
   const current = agent.status === "active" ? await loadSpec(env, agent.spec_id) : undefined;
-  if (current) return current;
+  if (current) return { spec: current, searchUrl };
 
   await setAgent(env, agent.id, { status: "learning" });
   const { html, finalUrl } = await politeFetch(searchUrl);
@@ -90,22 +91,22 @@ async function ensureSpec(env: Env, agent: AgentRow): Promise<Spec> {
     .first<{ id: number; json: string }>();
   if (existing && existing.id !== agent.spec_id) {
     const spec = JSON.parse(existing.json) as Spec;
-    if (await specWorksFor(spec, searchUrl)) {
+    if (await specWorksFor(env, spec, searchUrl)) {
       await setAgent(env, agent.id, { platform, spec_id: existing.id, status: "active", last_error: null });
-      return spec;
+      return { spec, searchUrl };
     }
   }
 
   // Learn a new one. Shared platforms that didn't fit get a per-domain key.
   const key = existing ? `custom:${new URL(finalUrl).hostname.replace(/^www\./, "")}` : platform;
   const learned = await learnSpec(env, searchUrl);
-  if (learned.score < 0.66) throw new Error(`learned spec scored ${learned.score.toFixed(2)} on ${learned.samples} samples`);
+  if (learned.score < PASS_SCORE) throw new Error(`learned spec scored ${learned.score.toFixed(2)} on ${learned.samples} samples`);
   const version = ((await env.DB.prepare("SELECT MAX(version) v FROM specs WHERE platform = ?").bind(key).first<{ v: number | null }>())?.v ?? 0) + 1;
   const ins = await env.DB.prepare("INSERT INTO specs (platform, version, json, validated_at) VALUES (?, ?, ?, datetime('now')) RETURNING id")
     .bind(key, version, JSON.stringify(learned.spec))
     .first<{ id: number }>();
   await setAgent(env, agent.id, { platform: key, spec_id: ins!.id, status: "active", last_error: null });
-  return learned.spec;
+  return { spec: learned.spec, searchUrl };
 }
 
 async function crawlAgent(env: Env, agentId: number) {
@@ -113,21 +114,15 @@ async function crawlAgent(env: Env, agentId: number) {
   if (!agent || ["opted_out", "blocked"].includes(agent.status)) return;
 
   let spec: Spec;
+  let searchUrl: string;
   try {
-    spec = await ensureSpec(env, agent);
+    ({ spec, searchUrl } = await ensureSpec(env, agent));
   } catch (e) {
     await setAgent(env, agentId, { status: e instanceof Blocked ? "blocked" : "broken", last_error: String(e).slice(0, 500) });
     return;
   }
 
-  const links = new Set<string>();
-  let page: string | undefined = agent.search_url ?? undefined;
-  for (let i = 0; page && i < Math.min(spec.index.maxPages ?? 5, 10); i++) {
-    const { html, finalUrl } = await politeFetch(page);
-    const res = extractIndexLinks(html, finalUrl, spec);
-    res.links.forEach((l) => links.add(l));
-    page = res.next && res.next !== page ? res.next : undefined;
-  }
+  const links = new Set(filterUrlsByArea(await collectLinks(spec, searchUrl), areaOutcodes(env.AREA_OUTCODES)));
 
   if (!links.size) {
     // Spec stopped matching, probably a redesign. Relearn on the next run.
@@ -142,12 +137,18 @@ async function crawlAgent(env: Env, agentId: number) {
   const gone = existing.results.filter((r) => !links.has(r.url)).map((r) => r.url);
   for (const url of gone) await env.DB.prepare("UPDATE listings SET removed_at = datetime('now') WHERE url = ?").bind(url).run();
 
-  await env.CRAWL.sendBatch(seen.slice(0, 100).map((url, i) => ({ body: { type: "listing", agentId, url }, delaySeconds: Math.min(i * 3, 900) })));
+  // Stagger listing fetches 3s apart; sendBatch takes at most 100 messages.
+  const queued = seen.slice(0, MAX_LISTINGS_PER_AGENT);
+  for (let i = 0; i < queued.length; i += 100) {
+    await env.CRAWL.sendBatch(queued.slice(i, i + 100).map((url, j) => ({ body: { type: "listing" as const, agentId, url }, delaySeconds: Math.min((i + j) * 3, 900) })));
+  }
   await setAgent(env, agentId, { last_crawled: new Date().toISOString(), last_error: null });
 }
 
+const MAX_LISTINGS_PER_AGENT = 300;
+
 function inArea(env: Env, x: Extracted): boolean {
-  const areas = env.AREA_OUTCODES.split(",").map((s) => s.trim().toUpperCase()).filter(Boolean);
+  const areas = areaOutcodes(env.AREA_OUTCODES);
   if (!areas.length) return true;
   const outcode = x.postcode?.split(" ")[0];
   if (outcode) return areas.includes(outcode);
@@ -157,8 +158,15 @@ function inArea(env: Env, x: Extracted): boolean {
 async function processListing(env: Env, agentId: number, url: string) {
   const agent = await env.DB.prepare("SELECT spec_id FROM agents WHERE id = ?").bind(agentId).first<{ spec_id: number | null }>();
   const spec = await loadSpec(env, agent?.spec_id ?? null);
-  const { html, finalUrl } = await politeFetch(url);
-  const x = extractListing(html, finalUrl, spec);
+  let page: { doc: string; url: string };
+  try {
+    page = await fetchListing(url, spec);
+  } catch (e) {
+    // Sold and withdrawn listings can linger in sitemaps; their pages 404.
+    if (e instanceof Gone) await env.DB.prepare("UPDATE listings SET removed_at = datetime('now') WHERE url = ? AND removed_at IS NULL").bind(url).run();
+    throw e;
+  }
+  const x = extractListing(page.doc, page.url, spec);
   const hash = await sha256(JSON.stringify(x));
 
   const prev = await env.DB.prepare("SELECT content_hash, classified_at FROM listings WHERE url = ?").bind(url).first<{ content_hash: string; classified_at: string | null }>();

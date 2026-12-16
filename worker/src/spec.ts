@@ -23,15 +23,22 @@ export interface FieldRule {
 
 export interface Spec {
   version: 1;
-  /** How to find listing links on the agent's sales index page. */
+  /** How to find listing links: on the agent's sales index page, or in its sitemap. */
   index: {
-    linkSelector: string;
-    /** Optional regex the absolute URL must match, e.g. "/property/\\d+". */
+    /** <a> elements on the sales index page that link to individual listings. */
+    linkSelector?: string;
+    /** For JavaScript-only index pages: a sitemap (path or URL) that lists the listing pages. */
+    sitemap?: string;
+    /** Optional regex the absolute URL must match, e.g. "/property/\\d+". Required with sitemap. */
     linkPattern?: string;
     /** Selector for the "next page" link, if paginated. */
     nextSelector?: string;
     maxPages?: number;
   };
+  /** Optional: read each listing from a JSON data URL instead of its HTML page, made by regex
+   *  replacement on the listing URL (e.g. Gatsby's /page-data/<path>/page-data.json). Field rules
+   *  then use selector "#data", attr "json" and a jsonPath. */
+  dataUrl?: { find: string; replace: string };
   fields: Partial<Record<FieldName, FieldRule>>;
 }
 
@@ -63,9 +70,9 @@ export interface Extracted {
 
 const clean = (s: string) => s.replace(/\s+/g, " ").trim();
 
-function getPath(obj: unknown, path: string): unknown {
+export function getPath(obj: unknown, path: string): unknown {
   let cur: unknown = obj;
-  for (const key of path.split(".").filter(Boolean)) {
+  for (const key of path.replace(/\[(\d+)\]/g, ".$1").split(".").filter(Boolean)) {
     if (cur == null) return undefined;
     cur = (cur as Record<string, unknown>)[key];
   }
@@ -90,6 +97,8 @@ function readRule(root: HTMLElement, rule: FieldRule, baseUrl: string): string[]
         const v = getPath(JSON.parse(el.textContent), rule.jsonPath ?? "");
         if (Array.isArray(v)) values = v.map((x) => (typeof x === "string" ? x : JSON.stringify(x)));
         else if (v != null) values = [typeof v === "string" ? v : String(v)];
+        // Rich-text fields in JSON often hold HTML ("<p>…</p>"): keep the text.
+        values = values.map((x) => (/<\/?[a-z][^>]*>/i.test(x) ? parse(x).textContent : x));
       } catch {
         values = [];
       }
@@ -203,19 +212,32 @@ export function extractListing(html: string, url: string, spec?: Spec): Extracte
 }
 
 export function extractIndexLinks(html: string, url: string, spec: Spec): { links: string[]; next?: string } {
+  if (!spec.index.linkSelector) return { links: [] };
   const root = parse(html);
   const pattern = spec.index.linkPattern ? safeRegex(spec.index.linkPattern) : undefined;
   const links = new Set<string>();
   for (const href of readRule(root, { selector: spec.index.linkSelector, attr: "href", all: true }, url)) {
     if (!href.startsWith("http")) continue;
-    if (pattern && !pattern.test(href)) continue;
+    if (pattern && !matchesLinkPattern(pattern, href)) continue;
     links.add(href.split("#")[0]);
   }
   const next = spec.index.nextSelector ? readRule(root, { selector: spec.index.nextSelector, attr: "href" }, url)[0] : undefined;
   return { links: [...links], next };
 }
 
-function safeRegex(s: string): RegExp | undefined {
+/** linkPattern may be written for the whole URL or just its path ("^/property-for-sale/"): accept either. */
+export function matchesLinkPattern(pattern: RegExp, url: string): boolean {
+  if (pattern.test(url)) return true;
+  try {
+    const u = new URL(url);
+    return pattern.test(u.pathname + u.search);
+  } catch {
+    return false;
+  }
+}
+
+export function safeRegex(s?: string): RegExp | undefined {
+  if (!s) return undefined;
   try {
     return new RegExp(s, "i");
   } catch {
@@ -232,7 +254,47 @@ export function scoreSpec(samples: Extracted[]): number {
 
 export function isSpec(x: unknown): x is Spec {
   const s = x as Spec;
-  return !!s && typeof s === "object" && !!s.index?.linkSelector && typeof s.fields === "object";
+  return !!s && typeof s === "object" && !!(s.index?.linkSelector || s.index?.sitemap) && typeof s.fields === "object";
+}
+
+/** The JSON data URL for a listing, if the spec reads listings from JSON. */
+export function toDataUrl(url: string, spec?: Spec): string | undefined {
+  if (!spec?.dataUrl) return undefined;
+  const re = safeRegex(spec.dataUrl.find);
+  if (!re || !re.test(url)) return undefined;
+  return url.replace(re, spec.dataUrl.replace);
+}
+
+/** Gatsby keeps each page's data at /page-data/<path>/page-data.json. */
+export const GATSBY_PAGE_DATA = { find: "^(https?://[^/]+)(/.*?)/?$", replace: "$1/page-data$2/page-data.json" };
+export const isGatsby = (html: string) => /window\.pagePath\s*=|id="___gatsby"/.test(html);
+
+/** Wrap a JSON document so the interpreter can read it with { selector: "#data", attr: "json" }. */
+export function jsonToHtml(json: string): string {
+  return `<html><body><script type="application/json" id="data">${json.replace(/</g, "\\u003c")}</script></body></html>`;
+}
+
+/** Data-mode rules only need a jsonPath; fill in the selector and attr. */
+export function normaliseDataFields(fields: Spec["fields"]): Spec["fields"] {
+  const out: Spec["fields"] = {};
+  for (const [k, r] of Object.entries(fields ?? {}) as Array<[FieldName, FieldRule]>) {
+    if (r?.jsonPath) out[k] = { ...r, selector: "#data", attr: "json" };
+  }
+  return out;
+}
+
+/** Shrink a JSON document for an LLM prompt: drop empty values, shorten long strings and arrays. */
+export function slimJson(v: unknown): unknown {
+  if (Array.isArray(v)) return v.length > 4 ? [...v.slice(0, 3).map(slimJson), `…${v.length - 3} more`] : v.map(slimJson);
+  if (v && typeof v === "object") {
+    return Object.fromEntries(
+      Object.entries(v)
+        .filter(([, x]) => x !== null && x !== "" && !(Array.isArray(x) && !x.length))
+        .map(([k, x]) => [k, slimJson(x)]),
+    );
+  }
+  if (typeof v === "string" && v.length > 300) return v.slice(0, 300) + "…";
+  return v;
 }
 
 /** Strip scripts/styles/svg and collapse whitespace so pages fit in an LLM prompt,

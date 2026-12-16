@@ -1,5 +1,23 @@
 import { describe, expect, it } from "vitest";
-import { extractIndexLinks, extractListing, parseBedrooms, parsePostcode, parsePrice, scoreSpec, slimHtml, type Spec } from "../src/spec";
+import {
+  GATSBY_PAGE_DATA,
+  extractIndexLinks,
+  extractListing,
+  getPath,
+  isGatsby,
+  isSpec,
+  jsonToHtml,
+  matchesLinkPattern,
+  normaliseDataFields,
+  parseBedrooms,
+  parsePostcode,
+  parsePrice,
+  scoreSpec,
+  slimHtml,
+  slimJson,
+  toDataUrl,
+  type Spec,
+} from "../src/spec";
 import { fingerprint } from "../src/fingerprint";
 import { epcSaysTop, floorNumber, summariseBuilding } from "../src/epc";
 import { combineTop } from "../src/classify";
@@ -126,5 +144,47 @@ describe("combineTop", () => {
     expect(combineTop({ topClef: 0.4, statedTop: 0.1 }, true)).toBe(0.95);
     expect(combineTop({ topClef: 0.9, statedTop: 0.9 }, false)).toBe(0.1);
     expect(combineTop({ topClef: 0.3, statedTop: 0.98 }, null)).toBeCloseTo(0.931);
+  });
+});
+
+describe("spec format: sitemap and data-URL specs", () => {
+  it("accepts an index from a sitemap instead of a link selector", () => {
+    expect(isSpec({ version: 1, index: { sitemap: "/sitemap.xml", linkPattern: "/p/" }, fields: {} })).toBe(true);
+    expect(isSpec({ version: 1, index: {}, fields: {} })).toBe(false);
+    expect(extractIndexLinks("<a href='/p/1'>x</a>", "https://a.example/", { version: 1, index: { sitemap: "/s.xml" }, fields: {} })).toEqual({ links: [] });
+  });
+
+  it("maps a Gatsby page to its page-data URL", () => {
+    const spec: Spec = { ...SPEC, dataUrl: GATSBY_PAGE_DATA };
+    expect(toDataUrl("https://a.example/property-for-sale/flat-br3/2389/", spec)).toBe("https://a.example/page-data/property-for-sale/flat-br3/2389/page-data.json");
+    expect(toDataUrl("https://a.example/property-for-sale/flat-br3/2389", spec)).toBe("https://a.example/page-data/property-for-sale/flat-br3/2389/page-data.json");
+    expect(toDataUrl("https://a.example/p/1", SPEC)).toBeUndefined();
+    expect(isGatsby('<script>window.pagePath="/x/";</script>')).toBe(true);
+    expect(isGatsby("<p>hi</p>")).toBe(false);
+  });
+
+  it("wraps JSON safely and fills in data-mode rules", () => {
+    const html = jsonToHtml(JSON.stringify({ d: "</script><b>x</b>", n: [{ u: "a" }, { u: "b" }] }));
+    const spec: Spec = { ...SPEC, fields: normaliseDataFields({ title: { jsonPath: "d" } as never, image: { jsonPath: "n[1].u" } as never }) };
+    const x = extractListing(html, "https://a.example/", spec);
+    expect(x.title).toBe("x"); // the "</script>" in the data neither broke the wrapper nor survived as markup
+    expect(x.image).toBe("b");
+    expect(getPath({ a: [{ b: 1 }] }, "a.0.b")).toBe(1);
+    expect(getPath({ a: [{ b: 1 }] }, "a[0].b")).toBe(1);
+  });
+
+  it("shrinks JSON for prompts", () => {
+    const s = slimJson({ keep: 1, empty: "", none: null, list: [1, 2, 3, 4, 5, 6], long: "x".repeat(400) }) as Record<string, unknown>;
+    expect(s).toEqual({ keep: 1, list: [1, 2, 3, "…3 more"], long: "x".repeat(300) + "…" });
+  });
+});
+
+describe("linkPattern", () => {
+  it("matches the whole URL or just the path", () => {
+    expect(matchesLinkPattern(/^\/property-for-sale\//, "https://a.example/property-for-sale/x/1/")).toBe(true);
+    expect(matchesLinkPattern(/^https:\/\/a\.example\/p\//, "https://a.example/p/1")).toBe(true);
+    expect(matchesLinkPattern(/^\/property-to-rent\//, "https://a.example/property-for-sale/x/1/")).toBe(false);
+    const spec: Spec = { version: 1, index: { linkSelector: "a", linkPattern: "^/property/\\d+" }, fields: {} };
+    expect(extractIndexLinks("<a href='/property/1'>a</a><a href='/about'>b</a>", "https://a.example/", spec).links).toEqual(["https://a.example/property/1"]);
   });
 });
