@@ -1,8 +1,24 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { collectLinks, fetchListing, filterUrlsByArea, shapeRegex, sitemapEntries, specificShape, urlGroups, urlShape, urlShapes, LETTINGS_URL } from "../src/discover";
+import {
+  LETTINGS_URL,
+  collectLinks,
+  commonPrefix,
+  fetchListing,
+  filterUrlsByArea,
+  isPaginationOf,
+  listingPattern,
+  pageLinks,
+  shapeRegex,
+  sitemapEntries,
+  specificShape,
+  townInArea,
+  urlGroups,
+  urlShape,
+  urlShapes,
+} from "../src/discover";
 import { matchesLinkPattern } from "../src/spec";
 import { GATSBY_PAGE_DATA, extractListing, scoreSpec, type Spec } from "../src/spec";
-import { GATSBY_ORIGIN, GATSBY_SITE, fakeFetch } from "./fixtures";
+import { GATSBY_ORIGIN, GATSBY_SITE, PLAIN_ORIGIN, PLAIN_SITE, fakeFetch } from "./fixtures";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -116,5 +132,58 @@ describe("listings read from page data", () => {
     expect(x.description).toMatch(/^A well-proportioned one bedroom top floor apartment/); // <p> stripped
     expect(x.floorplan).toBe("https://cdn.example/fp/101_FLP.jpg");
     expect(scoreSpec([x])).toBe(1);
+  });
+});
+
+describe("index pages", () => {
+  it("collects same-host links without fragments", () => {
+    const html = `<a href="/p/1#photos">a</a><a href="https://a.example/p/1">b</a><a href="https://other.example/x">c</a><a href="mailto:x@a.example">d</a>`;
+    expect(pageLinks(html, "https://a.example/sales/")).toEqual(["https://a.example/p/1"]);
+  });
+
+  it("recognises pagination of the same results", () => {
+    const s = "https://a.example/properties/for-sale/in-beckenham";
+    expect(isPaginationOf(s, "https://a.example/properties/for-sale/in-beckenham/page/2")).toBe(true);
+    expect(isPaginationOf("https://a.example/search/?instruction_type=Sale&address_keyword=Beckenham", "https://a.example/search/2.html?instruction_type=Sale&address_keyword=Beckenham")).toBe(true);
+    expect(isPaginationOf("https://a.example/search.aspx?listingtype=5&area=Beckenham", "https://a.example/search.aspx?listingtype=5&area=Beckenham&page=2")).toBe(true);
+    expect(isPaginationOf("https://a.example/search.aspx?listingtype=5&area=Beckenham", "https://a.example/search.aspx?listingtype=6&area=Beckenham")).toBe(false); // lettings, not page 2
+    expect(isPaginationOf(s, "https://a.example/properties/for-sale/in-bromley")).toBe(false);
+    expect(isPaginationOf(s, s)).toBe(false);
+  });
+
+  it("builds a listing pattern that matches the listings and nothing else on the page", () => {
+    const listings = [
+      "https://p.example/Property/Residential/for-sale/Kent/Beckenham/95-Rectory-Road/Montague-Lodge/28689082.aspx",
+      "https://p.example/Property/Residential/for-sale/Kent/Bromley/Hayes/Forge-Close/27672678.aspx",
+    ];
+    const others = ["https://p.example/search.aspx?listingtype=5&area=Beckenham", "https://p.example/Property/Residential/to-let/Kent/Bromley/x/1.aspx", "https://p.example/valuation"];
+    // The model's general prefix wins over the common one, which would wrongly fix the county ("Kent").
+    expect(commonPrefix(listings)).toBe("/Property/Residential/for-sale/Kent/");
+    const p = listingPattern(listings, others, "/Property/Residential/for-sale/", []);
+    expect(p).toBe("^/Property/Residential/for-sale/[^?#]+");
+    // A prefix that would also catch other links on the page is refused, falling back to the common prefix.
+    expect(listingPattern(listings, others, "/Property/", [])).toBe("^/Property/Residential/for-sale/Kent/[^?#]+");
+    // A suggestion that doesn't cover every listing is refused too.
+    expect(listingPattern(listings, others, "/Property/Residential/for-sale/Kent/Beckenham/", [])).toBe("^/Property/Residential/for-sale/Kent/[^?#]+");
+    expect(listingPattern(listings, others, "/", [])).toBe("^/Property/Residential/for-sale/Kent/[^?#]+");
+  });
+
+  it("follows pagination as far as robots.txt allows", async () => {
+    vi.stubGlobal("fetch", fakeFetch({ [PLAIN_ORIGIN]: PLAIN_SITE }).fn);
+    const spec: Spec = { version: 1, index: { linkSelector: "a[href]", linkPattern: "^/property/[^?#]+", paginate: true, maxPages: 10 }, fields: {} };
+    const links = await collectLinks(spec, `${PLAIN_ORIGIN}/sales/`);
+    // Page 3 is disallowed by robots.txt; the lettings link on page 1 is dropped.
+    expect(links.sort()).toEqual([`${PLAIN_ORIGIN}/property/1/manor-road`, `${PLAIN_ORIGIN}/property/2/foxgrove-road`, `${PLAIN_ORIGIN}/property/3/hayne-road`]);
+  });
+});
+
+describe("town fallback for listings without a postcode", () => {
+  const towns = "Beckenham,Penge,Elmers End,Park Langley";
+  it("matches whole town names only", () => {
+    expect(townInArea("Beckenham, 2 bedroom, Maisonette", towns)).toBe(true);
+    expect(townInArea("Elmers  End Road", towns)).toBe(true);
+    expect(townInArea("Bromley, 3 bedroom, House", towns)).toBe(false);
+    expect(townInArea("Pengeworth Road", towns)).toBe(false);
+    expect(townInArea("Beckenham", "")).toBe(false);
   });
 });

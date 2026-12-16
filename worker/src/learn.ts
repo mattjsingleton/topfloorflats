@@ -4,8 +4,8 @@
 import type { Env } from "./env";
 import {
   GATSBY_PAGE_DATA,
-  extractIndexLinks,
   matchesLinkPattern,
+  missingCore,
   extractListing,
   isGatsby,
   isSpec,
@@ -19,8 +19,23 @@ import {
   type Spec,
 } from "./spec";
 import { politeFetch } from "./fetcher";
-import { areaOutcodes, collectLinks, fetchListing, filterUrlsByArea, readSitemap, shapeRegex, siteSitemaps, specificShape, urlGroups, LETTINGS_URL } from "./discover";
-import { parse } from "node-html-parser";
+import {
+  LETTINGS_URL,
+  areaOutcodes,
+  collectLinks,
+  fetchListing,
+  filterUrlsByArea,
+  isPaginationOf,
+  listingPattern,
+  pageLinks,
+  readSitemap,
+  shapeRegex,
+  siteSitemaps,
+  specificShape,
+  urlGroups,
+  urlShapes,
+} from "./discover";
+import { parse, type HTMLElement } from "node-html-parser";
 
 /** A learned spec must get the core fields from this share of sample listings. */
 export const PASS_SCORE = 0.66;
@@ -89,25 +104,18 @@ export interface LearnResult {
 export async function learnSpec(env: Env, searchUrl: string): Promise<LearnResult> {
   const index = await politeFetch(searchUrl);
 
-  // Step 1: index rule from the sales page's HTML.
+  // Step 1: listing links among the sales page's own links.
   let indexRule: Spec["index"] | undefined;
   let links: string[] = [];
-  const idx = (await askJson(
-    env,
-    `This is the sales index page ${index.finalUrl}. Write ONLY the "index" part of the Spec as {"index": {...}}.\n\n${slimHtml(index.html, 20_000)}`,
-  ).catch(() => ({}))) as { index?: Spec["index"] };
-  if (idx.index?.linkSelector) {
-    indexRule = idx.index;
-    links = extractIndexLinks(index.html, index.finalUrl, { version: 1, index: idx.index, fields: {} }).links;
-  }
-  console.log("learn: index page", index.finalUrl, JSON.stringify(idx.index ?? null), `${links.length} links`);
+  const fromPage = await learnPageIndex(env, index.html, index.finalUrl);
+  if (fromPage) ({ index: indexRule, links } = fromPage);
 
   // Step 1b: a page drawn by JavaScript has no listing links in its HTML. Sitemaps list every page, so try those.
   if (links.length < 2) {
     const fromSitemap = await learnSitemapIndex(env, index.finalUrl);
     if (fromSitemap) ({ index: indexRule, links } = fromSitemap);
   }
-  if (!indexRule || links.length < 2) throw new Error(`found only ${links.length} property links (index page and sitemap)`);
+  if (!indexRule || links.length < 2) throw new Error(`found only ${links.length} property links (index page, sitemap)`);
 
   // Step 2: field rules from sample listings, preferring ones in our area.
   const inArea = filterUrlsByArea(links, areaOutcodes(env.AREA_OUTCODES));
@@ -128,8 +136,30 @@ export async function learnSpec(env: Env, searchUrl: string): Promise<LearnResul
     `Two property pages from the same site. Write ONLY the "fields" part as {"fields": {...}}.\n\nPAGE 1 ${pages[0].url}\n${slimHtml(pages[0].html, 14_000)}\n\nPAGE 2 ${pages[1].url}\n${slimHtml(pages[1].html, 8_000)}`,
   ).catch(() => ({}))) as { fields?: Spec["fields"] };
   let spec: Spec = { version: 1, index: indexRule, fields: f.fields ?? {} };
-  let score = scoreSpec(pages.map((p) => extractListing(p.html, p.url, spec)));
-  console.log("learn: fields from HTML scored", score, "on", pages.map((p) => p.url).join(" "));
+  const htmlSamples = pages.map((p) => extractListing(p.html, p.url, spec));
+  let score = scoreSpec(htmlSamples);
+  console.log(
+    "learn: fields from HTML scored", score, "on", pages.map((p) => p.url).join(" "),
+    "| missing:", htmlSamples.map((x) => missingCore(x).join("+") || "none").join(", "),
+    "| rules:", JSON.stringify(spec.fields).slice(0, 600),
+  );
+
+  // Step 2a: one correction round for core fields the rules missed, showing the model where on
+  // the page those values seem to be.
+  const missing = (["price", "address", "description"] as const).filter((f) => htmlSamples.filter((x) => missingCore(x).includes(f)).length * 2 > htmlSamples.length);
+  if (score < PASS_SCORE && missing.length) {
+    const hints = fieldHints(pages[0].html, [...missing]);
+    if (hints.length) {
+      const fix = (await askJson(
+        env,
+        `These extraction rules got nothing for ${missing.join(", ")} on most sample pages:\n${JSON.stringify(Object.fromEntries(missing.map((f) => [f, spec.fields[f] ?? null])))}\n\nOn PAGE 1 (${pages[0].url}) the values appear to be here:\n${hints.join("\n")}\n\nReturn ONLY {"fields": {...}} with rules for ${missing.join(", ")} that read those values: a CSS selector for the element (prefer a stable id or class over the full path), or for JSON-LD {"selector": "script[type='application/ld+json']", "attr": "json", "jsonPath": "..."}.`,
+      ).catch(() => ({}))) as { fields?: Spec["fields"] };
+      const fixed: Spec = { ...spec, fields: { ...spec.fields, ...(fix.fields ?? {}) } };
+      const fixedScore = scoreSpec(pages.map((p) => extractListing(p.html, p.url, fixed)));
+      console.log("learn: correction for", missing.join("+"), "scored", fixedScore, "| hints:", hints.length, "| rules:", JSON.stringify(fix.fields ?? null).slice(0, 400));
+      if (fixedScore > score) ({ spec, score } = { spec: fixed, score: fixedScore });
+    }
+  }
 
   // Step 2b: Gatsby sites often leave listing details out of the HTML and load them from page data.
   if (score < PASS_SCORE && pages.some((p) => isGatsby(p.html))) {
@@ -139,6 +169,104 @@ export async function learnSpec(env: Env, searchUrl: string): Promise<LearnResul
   }
   if (!isSpec(spec)) throw new Error("invalid spec");
   return { spec, score, samples: pages.length };
+}
+
+const PRICE_TEXT = /£\s?\d{1,3}(?:,\d{3})+|£\s?\d{5,}/;
+const DISTRICT_TEXT = /\b[A-Z]{1,2}\d[A-Z\d]?\b/;
+const textOf = (el: HTMLElement) => el.textContent.replace(/\s+/g, " ").trim();
+
+function cssPath(el: HTMLElement): string {
+  const parts: string[] = [];
+  for (let cur: HTMLElement | null = el, i = 0; cur?.tagName && i < 4; cur = cur.parentNode as HTMLElement | null, i++) {
+    const id = cur.getAttribute("id");
+    const cls = (cur.getAttribute("class") ?? "").split(/\s+/).filter(Boolean).slice(0, 2);
+    parts.unshift(cur.tagName.toLowerCase() + (id ? `#${id}` : "") + cls.map((c) => `.${c}`).join(""));
+  }
+  return parts.join(" > ");
+}
+
+/** Where a page's price, address and description seem to be, for a model to write rules against:
+ *  elements whose text looks like each value, and JSON-LD paths holding them. */
+export function fieldHints(html: string, missing: string[]): string[] {
+  const root = parse(slimHtml(html, 200_000));
+  const els = root.querySelectorAll("*").filter((el) => !["SCRIPT", "STYLE", "TITLE", "META"].includes(el.tagName));
+  const innermost = (hits: HTMLElement[]) => hits.filter((el) => !hits.some((o) => o !== el && el.querySelectorAll("*").includes(o)));
+  const out: string[] = [];
+  if (missing.includes("price")) {
+    const hits = innermost(els.filter((el) => textOf(el).length < 80 && PRICE_TEXT.test(textOf(el))));
+    out.push(...hits.slice(0, 4).map((el) => `price: ${cssPath(el)} → "${textOf(el)}"`));
+  }
+  if (missing.includes("address")) {
+    let hits = innermost(els.filter((el) => textOf(el).length < 120 && DISTRICT_TEXT.test(textOf(el)) && /,|\broad\b|\bstreet\b|\bavenue\b/i.test(textOf(el))));
+    if (!hits.length) hits = els.filter((el) => /^H[1-3]$/.test(el.tagName) && textOf(el).length < 120);
+    out.push(...hits.slice(0, 4).map((el) => `address: ${cssPath(el)} → "${textOf(el)}"`));
+  }
+  if (missing.includes("description")) {
+    const long = els.filter((el) => textOf(el).length > 300);
+    const inner = innermost(long).map((el) => (el.tagName === "P" && el.parentNode ? (el.parentNode as HTMLElement) : el));
+    out.push(...[...new Set(inner)].slice(0, 3).map((el) => `description: ${cssPath(el)} → "${textOf(el).slice(0, 120)}…"`));
+  }
+  // JSON-LD: the paths where these values live, block by block (first item of any list only;
+  // a block listing nearby schools shouldn't drown out the listing's own fields).
+  const want = { price: /^price$/, address: /^(streetAddress|addressLocality|postalCode)$/, description: /^description$/ } as Record<string, RegExp>;
+  const ld: Array<{ field: string; text: string; len: number }> = [];
+  parse(html)
+    .querySelectorAll('script[type="application/ld+json"]')
+    .forEach((s, i) => {
+      let data: unknown;
+      try {
+        data = JSON.parse(s.textContent);
+      } catch {
+        return;
+      }
+      const walk = (v: unknown, path: string[]) => {
+        if (Array.isArray(v)) v.slice(0, 1).forEach((x, j) => walk(x, [...path, String(j)]));
+        else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) walk(x, [...path, k]);
+        else
+          for (const f of missing)
+            if (want[f]?.test(path.at(-1) ?? "") && v != null && String(v).length)
+              ld.push({ field: f, len: String(v).length, text: `${f}: JSON-LD block ${i + 1}, jsonPath "${path.join(".")}" → "${String(v).slice(0, 80)}"` });
+      };
+      walk(data, []);
+    });
+  for (const f of missing) {
+    const mine = ld.filter((x) => x.field === f);
+    if (f === "description") mine.sort((a, b) => b.len - a.len);
+    out.push(...mine.slice(0, f === "address" ? 4 : 2).map((x) => x.text));
+  }
+  return out;
+}
+
+/** Find the listing links among all the links on a sales results page. Code groups the links
+ *  by URL shape; the model only says which groups are listings for sale and what path they share.
+ *  (It used to write a CSS selector from the first 20k characters of the page, which on most agent
+ *  sites is all menus, so it guessed.) */
+export async function learnPageIndex(env: Env, html: string, pageUrl: string): Promise<{ index: Spec["index"]; links: string[] } | undefined> {
+  const links = pageLinks(html, pageUrl).filter((u) => !LETTINGS_URL.test(new URL(u).pathname) && !isPaginationOf(pageUrl, u) && u !== pageUrl);
+  const paginate = pageLinks(html, pageUrl).some((u) => isPaginationOf(pageUrl, u));
+  if (links.length < 2) return undefined;
+  const groups = urlGroups(links, 3, 40);
+  const res = (await askJson(
+    env,
+    `These are the links on the property sales results page ${pageUrl}, grouped by URL shape, with how many links of each kind and examples:\n${groups
+      .map((g, i) => `[${i + 1}] ${g.count} links, e.g. ${g.examples.join(" , ")}`)
+      .join("\n")}\n\nReturn {"groups": [numbers], "prefix": "/path/"}: the groups whose links each open the page of ONE residential property FOR SALE, and the URL path prefix that every such property page on this site starts with. Keep the prefix general: no town, county, area or street names in it. Leave out search, filter, sort, pagination, lettings, valuation, news and other pages. If no group is property pages, return {"groups": []}.`,
+  ).catch(() => ({}))) as { groups?: unknown[]; prefix?: unknown };
+  const chosen = (res.groups ?? []).map((n) => groups[Number(n) - 1]).filter((g) => g && specificShape(g.shape));
+  if (!chosen.length) {
+    const title = /<title[^>]*>([^<]*)/i.exec(html)?.[1]?.trim().slice(0, 80);
+    console.log("learn: no listing links among", groups.length, "link groups on", pageUrl, `(${html.length} bytes, title ${JSON.stringify(title)})`,
+      "| groups:", groups.slice(0, 8).map((g) => `${g.shape} (${g.count})`).join(" "), "| model:", JSON.stringify(res).slice(0, 200));
+    return undefined;
+  }
+  const chosenShapes = new Set(chosen.map((g) => g.shape));
+  const shapes = urlShapes(links);
+  const listings = links.filter((u) => chosenShapes.has(shapes.get(u)!));
+  const others = links.filter((u) => !chosenShapes.has(shapes.get(u)!));
+  const linkPattern = listingPattern(listings, others, res.prefix, [...chosenShapes]);
+  console.log("learn: page groups", chosen.map((g) => `${g.shape} (${g.count})`).join(" "), "prefix", JSON.stringify(res.prefix), "→", linkPattern, paginate ? "(paginated)" : "");
+  if (!linkPattern) return undefined;
+  return { index: { linkSelector: "a[href]", linkPattern, ...(paginate ? { paginate: true, maxPages: 10 } : {}) }, links: listings };
 }
 
 /** Find the for-sale listing pages among the site's sitemap URLs. The model only says which
@@ -166,7 +294,10 @@ export async function learnSitemapIndex(env: Env, pageUrl: string): Promise<{ in
       .join("\n")}\n\nReturn {"groups": [numbers]}: the groups whose pages each show ONE individual residential property FOR SALE. Leave out lettings or to-rent pages, search or results pages, area guides, news, team and other pages.`,
   ).catch(() => ({}))) as { groups?: unknown[] };
   const chosen = (res.groups ?? []).map((n) => groups[Number(n) - 1]).filter((g) => g && specificShape(g.shape) && !LETTINGS_URL.test(g.shape));
-  if (!chosen.length) return undefined;
+  if (!chosen.length) {
+    console.log("learn: no sitemap group chosen | groups:", groups.slice(0, 10).map((g) => `${g.shape} (${g.count})`).join(" "), "| model:", JSON.stringify(res).slice(0, 200));
+    return undefined;
+  }
   const linkPattern = chosen.map((g) => shapeRegex(g.shape)).join("|");
   const re = safeRegex(linkPattern)!;
   const hits = entries.filter((e) => matchesLinkPattern(re, e.url));

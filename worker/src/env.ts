@@ -8,6 +8,8 @@ export interface Env {
   CLEF_MODEL: "clef" | "clef-flash";
   /** Comma-separated postcode districts to keep, e.g. "BR3,SE20,SE26". Empty = keep all. */
   AREA_OUTCODES: string;
+  /** Comma-separated town names in the same area, used only for listings that give no postcode. */
+  AREA_TOWNS?: string;
   EPC_API_BASE: string;
   /** "email:apikey" for the EPC register. Optional secret. */
   EPC_AUTH?: string;

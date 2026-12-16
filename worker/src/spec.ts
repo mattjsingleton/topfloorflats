@@ -33,6 +33,8 @@ export interface Spec {
     linkPattern?: string;
     /** Selector for the "next page" link, if paginated. */
     nextSelector?: string;
+    /** Follow the index page's own pagination links (page 2, 3, ...), as far as robots.txt allows. */
+    paginate?: boolean;
     maxPages?: number;
   };
   /** Optional: read each listing from a JSON data URL instead of its HTML page, made by regex
@@ -82,7 +84,9 @@ export function getPath(obj: unknown, path: string): unknown {
 function readRule(root: HTMLElement, rule: FieldRule, baseUrl: string): string[] {
   let nodes: HTMLElement[];
   try {
-    nodes = rule.all ? root.querySelectorAll(rule.selector) : [root.querySelector(rule.selector)].filter(Boolean) as HTMLElement[];
+    // A json rule tries every match: pages often carry several JSON-LD blocks (one for the
+    // listing, others for the local area or the agent), and the first isn't always the listing.
+    nodes = rule.all || rule.attr === "json" ? root.querySelectorAll(rule.selector) : ([root.querySelector(rule.selector)].filter(Boolean) as HTMLElement[]);
   } catch {
     return [];
   }
@@ -106,6 +110,7 @@ function readRule(root: HTMLElement, rule: FieldRule, baseUrl: string): string[]
       const v = el.getAttribute(attr);
       if (v) values = [v];
     }
+    if (rule.attr === "json" && !rule.all && out.length) break;
     for (let v of values) {
       if (rule.regex) {
         try {
@@ -166,14 +171,25 @@ function genericFallbacks(root: HTMLElement, baseUrl: string): Extracted {
     try {
       const data = JSON.parse(s.textContent);
       for (const item of Array.isArray(data) ? data : [data, ...(data["@graph"] ?? [])]) {
-        const offer = item.offers ?? item.offer;
-        if (offer?.price && !out.price) out.price = Number(offer.price) || undefined;
-        const addr = item.address ?? item.itemOffered?.address;
+        if (!item || typeof item !== "object") continue;
+        // The property itself may be nested (RealEstateListing → mainEntity / itemOffered).
+        const thing = item.mainEntity ?? item.itemOffered ?? {};
+        // Offers come nested ("offers": {...}) or as their own @graph item ({"@type": "Offer"}).
+        const offers = item.offers ?? item.offer ?? (item["@type"] === "Offer" ? item : undefined);
+        const offer = Array.isArray(offers) ? offers[0] : offers;
+        if (offer?.price && !out.price) out.price = parsePrice(String(offer.price));
+        const addr = item.address ?? thing.address;
         if (addr && !out.address) {
-          out.address = typeof addr === "string" ? addr : [addr.streetAddress, addr.addressLocality, addr.postalCode].filter(Boolean).join(", ");
+          out.address = typeof addr === "string" ? addr : [addr.streetAddress, addr.addressLocality, addr.postalCode].filter(Boolean).join(", ") || undefined;
         }
-        if (item.description && !out.description) out.description = clean(String(item.description));
-        if (item.numberOfRooms && out.bedrooms == null) out.bedrooms = Number(item.numberOfRooms) || undefined;
+        // Several blocks may have a description ("Local area surrounding the property"): keep the longest.
+        const desc = item.description ?? thing.description;
+        if (desc && String(desc).length > (out.description?.length ?? 0)) out.description = clean(String(desc));
+        const beds = thing.numberOfBedrooms ?? item.numberOfBedrooms ?? item.numberOfRooms;
+        if (beds != null && out.bedrooms == null) out.bedrooms = Number(beds) || undefined;
+        const media = [thing.subjectOf, item.subjectOf].flat().filter(Boolean) as Array<{ name?: string; contentUrl?: string }>;
+        const plan = media.find((m) => /floor ?plan/i.test(m?.name ?? "") && m.contentUrl);
+        if (plan && !out.floorplan) out.floorplan = absolutise(plan.contentUrl!, baseUrl);
       }
     } catch {
       /* ignore malformed JSON-LD */
@@ -185,6 +201,9 @@ function genericFallbacks(root: HTMLElement, baseUrl: string): Extracted {
   out.description ??= og("og:description") ?? root.querySelector('meta[name="description"]')?.getAttribute("content") ?? undefined;
   return out;
 }
+
+/** A rule that hits a short element (say a "Description" heading) shouldn't beat a fuller fallback. */
+const bestText = (rule?: string, fallback?: string) => (rule && (rule.length >= 80 || rule.length >= (fallback?.length ?? 0)) ? rule : fallback ?? rule);
 
 export function extractListing(html: string, url: string, spec?: Spec): Extracted {
   const root = parse(html);
@@ -200,9 +219,9 @@ export function extractListing(html: string, url: string, spec?: Spec): Extracte
     address,
     postcode: parsePostcode(address),
     bedrooms: parseBedrooms(one("bedrooms")) ?? fb.bedrooms,
-    description: one("description") ?? fb.description,
+    description: bestText(one("description"), fb.description),
     features: many("features"),
-    floorplan: one("floorplan"),
+    floorplan: one("floorplan") ?? fb.floorplan,
     image: one("image") ?? fb.image,
     propertyType: one("propertyType"),
     status: one("status"),
@@ -249,6 +268,11 @@ const OFF_MARKET = /\b(sold|sale agreed|under offer|stc|sstc|reserved|withdrawn|
 
 /** Is a listing with this status text still on the market for sale? No status counts as yes. */
 export const isForSale = (status?: string) => !status || !OFF_MARKET.test(status);
+
+/** Which core fields a sample is missing, for learner diagnostics. */
+export function missingCore(x: Extracted): string[] {
+  return [!x.price && "price", !x.address && "address", (x.description?.length ?? 0) <= 80 && "description"].filter(Boolean) as string[];
+}
 
 /** A spec is good enough if most sample pages yield the core fields. */
 export function scoreSpec(samples: Extracted[]): number {
@@ -302,16 +326,40 @@ export function slimJson(v: unknown): unknown {
   return v;
 }
 
-/** Strip scripts/styles/svg and collapse whitespace so pages fit in an LLM prompt,
- *  but keep JSON-LD and __NEXT_DATA__-style data scripts since specs may target them. */
+const KEEP_ATTRS = new Set(["id", "class", "href", "src", "data-src", "content", "property", "name", "itemprop", "type", "alt"]);
+const CHROME = /cookie|newsletter|modal|popup|mega-?menu|off-?canvas|share|social/i;
+
+/** Shrink a page for an LLM prompt, keeping what extraction rules can target: the JSON data
+ *  scripts (JSON-LD, __NEXT_DATA__) and the main content, minus site chrome (nav, header,
+ *  footer, forms, cookie banners) and attributes a selector wouldn't use. Agent pages are
+ *  often 200 KB–1 MB, and a plain cut used to leave the model only menus. */
 export function slimHtml(html: string, maxChars = 24_000): string {
   const root = parse(html, { comment: false });
-  for (const el of root.querySelectorAll("style, svg, noscript, iframe, link, header nav, footer")) el.remove();
-  for (const el of root.querySelectorAll("script")) {
-    const t = el.getAttribute("type") ?? "";
-    const id = el.getAttribute("id") ?? "";
-    if (!(t.includes("json") || id === "__NEXT_DATA__")) el.remove();
-    else if (el.textContent.length > 6000) el.set_content(el.textContent.slice(0, 6000) + "…");
+  const data = root
+    .querySelectorAll("script")
+    .filter((el) => (el.getAttribute("type") ?? "").includes("json") || el.getAttribute("id") === "__NEXT_DATA__")
+    .map((el) => {
+      const t = el.textContent.length > 6000 ? el.textContent.slice(0, 6000) + "…" : el.textContent;
+      return `<script type="${el.getAttribute("type") ?? ""}"${el.getAttribute("id") ? ` id="${el.getAttribute("id")}"` : ""}>${t}</script>`;
+    });
+  const meta = root.querySelectorAll('meta[property^="og:"], title').map((el) => el.toString());
+
+  // Prefer <main>, then role=main, then the biggest <article> (menus and footers have small ones).
+  const articles = root.querySelectorAll("article").sort((x, y) => y.textContent.length - x.textContent.length);
+  const main = root.querySelector("main") ?? root.querySelector("[role=main]") ?? articles[0] ?? null;
+  const body = main ?? root.querySelector("body") ?? root;
+  if (!main) for (const el of body.querySelectorAll("header, footer, nav, aside")) el.remove();
+  for (const el of body.querySelectorAll("script, style, svg, noscript, iframe, link, form, select, button, input, textarea, template, source, nav")) el.remove();
+  for (const el of body.querySelectorAll("*")) {
+    if (CHROME.test(`${el.getAttribute("id") ?? ""} ${el.getAttribute("class") ?? ""}`) && !el.querySelector("h1")) {
+      el.remove();
+      continue;
+    }
+    for (const name of Object.keys(el.attributes)) {
+      if (!KEEP_ATTRS.has(name.toLowerCase())) el.removeAttribute(name);
+    }
+    const cls = el.getAttribute("class");
+    if (cls && cls.split(/\s+/).length > 3) el.setAttribute("class", cls.split(/\s+/).slice(0, 3).join(" "));
   }
-  return root.toString().replace(/\s+/g, " ").slice(0, maxChars);
+  return [...meta, ...data, body.toString()].join(" ").replace(/\s+/g, " ").slice(0, maxChars);
 }

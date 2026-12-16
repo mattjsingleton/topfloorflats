@@ -3,7 +3,7 @@ import { extractListing, isForSale, type Extracted, type Spec } from "./spec";
 import { Blocked, Gone, politeFetch, sha256 } from "./fetcher";
 import { fingerprint } from "./fingerprint";
 import { PASS_SCORE, findSearchUrl, learnSpec, specWorksFor } from "./learn";
-import { areaOutcodes, collectLinks, fetchListing, filterUrlsByArea } from "./discover";
+import { areaOutcodes, collectLinks, fetchListing, filterUrlsByArea, pageLinks, townInArea, urlGroups } from "./discover";
 import { classify, combineTop, isConfident, reliableFloor, type ClefModel } from "./classify";
 import { epcSaysTop, lookupBuilding } from "./epc";
 
@@ -161,7 +161,8 @@ function inArea(env: Env, x: Extracted): boolean {
   if (!areas.length) return true;
   const outcode = x.postcode?.split(" ")[0];
   if (outcode) return areas.includes(outcode);
-  return false;
+  // Some agents (jdm) publish only the town, not the postcode.
+  return townInArea(`${x.address ?? ""} ${x.title ?? ""}`, env.AREA_TOWNS);
 }
 
 async function processListing(env: Env, agentId: number, url: string) {
@@ -285,6 +286,20 @@ async function admin(req: Request, env: Env, url: URL): Promise<Response> {
     await env.DB.prepare("UPDATE listings SET removed_at = datetime('now') WHERE agent_id IN (SELECT id FROM agents WHERE base_url = ?)").bind(String(body.base_url)).run();
     return json({ ok: true });
   }
+  // What the crawler sees at a URL: for working out why an agent is broken.
+  if (url.pathname === "/admin/probe" && req.method === "POST") {
+    const target = String(body.url);
+    const page = await politeFetch(target);
+    const links = pageLinks(page.html, page.finalUrl);
+    return json({
+      finalUrl: page.finalUrl,
+      bytes: page.html.length,
+      title: /<title[^>]*>([^<]*)/i.exec(page.html)?.[1]?.trim(),
+      links: links.length,
+      groups: urlGroups(links, 1, 25).map((g) => `${g.count} × ${g.shape}  e.g. ${g.examples[0]}`),
+    });
+  }
+
   // Run the classifier on hand-supplied listings with a known answer, to measure accuracy.
   // body.model ("clef" | "clef-flash") overrides CLEF_MODEL for this run only.
   if (url.pathname === "/admin/evaluate" && req.method === "POST") {

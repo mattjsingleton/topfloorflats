@@ -2,7 +2,8 @@
 // from the sales index page, or from the site's sitemap when the index page is
 // drawn by JavaScript; and from each listing's HTML, or its JSON data URL.
 
-import { politeFetch, robotsSitemaps } from "./fetcher";
+import { parse } from "node-html-parser";
+import { Blocked, politeFetch, robotsSitemaps } from "./fetcher";
 import { extractIndexLinks, jsonToHtml, matchesLinkPattern, safeRegex, toDataUrl, type Spec } from "./spec";
 
 const MAX_CHILD_SITEMAPS = 10;
@@ -58,14 +59,22 @@ export function filterUrlsByArea(urls: string[], outcodes: string[]): string[] {
   return urls.filter((u) => pathTokens(u).some((t) => want.has(t)));
 }
 
+/** Does this text name one of the area's towns? For listings that give no postcode. */
+export function townInArea(text: string, towns?: string): boolean {
+  const names = (towns ?? "").split(",").map((t) => t.trim()).filter(Boolean);
+  return names.some((t) => new RegExp(`\\b${t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+")}\\b`, "i").test(text));
+}
+
 export const areaOutcodes = (s: string) =>
   s
     .split(",")
     .map((x) => x.trim().toUpperCase())
     .filter(Boolean);
 
-/** More different values than this at one position, under the same parent, means the position varies. */
+/** More different values than this at one position, under the same parent, means the position varies.
+ *  The last segment is usually a slug ("manor-road"), so a few siblings are enough there. */
 const MANY_VALUES = 20;
+const MANY_LAST_VALUES = 3;
 
 // Each URL's "shape", with the path segments that vary from page to page as "*":
 // "/property-for-sale/1-bed-flat-br3/2389/" has the shape "/property-for-sale/*/*".
@@ -93,7 +102,10 @@ export function urlShapes(urls: string[]): Map<string, string> {
       if (d >= p.segs.length) continue;
       const seg = p.segs[d];
       const isLast = d === p.segs.length - 1;
-      const varies = /\d/.test(seg) || seg.length > 40 || (isLast && (seg.match(/-/g)?.length ?? 0) >= 3) || values.get(p.shape.join("/"))!.size > MANY_VALUES;
+      const siblings = values.get(p.shape.join("/"))!.size;
+      // Top-level sections ("/property-for-sale", "/about", ...) are fixed however many a site has.
+      const many = d > 0 && (siblings > MANY_VALUES || (isLast && siblings >= MANY_LAST_VALUES));
+      const varies = /\d/.test(seg) || seg.length > 40 || many || (d > 0 && isLast && (seg.match(/-/g)?.length ?? 0) >= 3);
       p.shape.push(varies ? "*" : seg);
     }
   }
@@ -112,6 +124,86 @@ export function urlGroups(urls: string[], perGroup = 2, maxGroups = 40): Array<{
     groups.set(shape, g);
   }
   return [...groups.values()].sort((a, b) => b.count - a.count).slice(0, maxGroups);
+}
+
+/** Every same-host link on a page, absolute and without fragments. */
+export function pageLinks(html: string, pageUrl: string): string[] {
+  const host = new URL(pageUrl).hostname;
+  const out = new Set<string>();
+  for (const a of parse(html).querySelectorAll("a[href]")) {
+    try {
+      const u = new URL(a.getAttribute("href")!, pageUrl);
+      if (u.hostname === host && u.protocol.startsWith("http")) out.add(u.toString().split("#")[0]);
+    } catch {
+      /* not a URL */
+    }
+  }
+  return [...out];
+}
+
+const PAGE_PATH = /\/(?:page[/-]?\d+|\d+\.html?)\/?$/i;
+const PAGE_PARAM = /^(page|p|pg|pagenum|pagenumber|pageindex|start|offset)$/i;
+
+/** Is this link another page of the same results ("/page/2", "?page=2", "/2.html")? */
+export function isPaginationOf(searchUrl: string, link: string): boolean {
+  let a: URL, b: URL;
+  try {
+    a = new URL(searchUrl);
+    b = new URL(link);
+  } catch {
+    return false;
+  }
+  if (a.host !== b.host || a.toString() === b.toString()) return false;
+  const base = (p: string) => p.replace(PAGE_PATH, "").replace(/\/$/, "");
+  if (base(a.pathname) !== base(b.pathname)) return false;
+  const differing = [...new Set([...a.searchParams.keys(), ...b.searchParams.keys()])].filter((k) => a.searchParams.get(k) !== b.searchParams.get(k));
+  const pathPaged = PAGE_PATH.test(b.pathname) && b.pathname !== a.pathname;
+  if (pathPaged) return differing.every((k) => PAGE_PARAM.test(k));
+  return differing.length === 1 && PAGE_PARAM.test(differing[0]) && /^\d+$/.test(b.searchParams.get(differing[0]) ?? "");
+}
+
+/** A regex for listing URLs from a shared path prefix ("/property-for-sale/"): anything under it. */
+export function prefixPattern(prefix: string): string {
+  return `^${prefix.replace(/[.+?^${}()|[\]\\]/g, "\\$&")}[^?#]+`;
+}
+
+/** A linkPattern for the chosen listing links that matches all of them and none of the page's
+ *  other links. Tries the model's suggested prefix (most general), then their common prefix, then
+ *  their exact shapes. */
+export function listingPattern(listings: string[], others: string[], suggested: unknown, shapes: string[]): string | undefined {
+  const candidates: string[] = [];
+  if (typeof suggested === "string" && suggested.trim()) {
+    try {
+      let p = new URL(suggested.trim(), "https://x.invalid").pathname;
+      if (!p.endsWith("/")) p += "/";
+      if (p.split("/").some(Boolean)) candidates.push(prefixPattern(p));
+    } catch {
+      /* not a path */
+    }
+  }
+  const common = commonPrefix(listings);
+  if (common) candidates.push(prefixPattern(common));
+  const exact = shapes.filter(specificShape).map(shapeRegex);
+  if (exact.length) candidates.push(exact.join("|"));
+  for (const c of candidates) {
+    const re = safeRegex(c);
+    if (re && listings.every((u) => matchesLinkPattern(re, u)) && !others.some((u) => matchesLinkPattern(re, u))) return c;
+  }
+  return undefined;
+}
+
+/** The path prefix (whole segments) that the given listing URLs share, if any. */
+export function commonPrefix(urls: string[]): string | undefined {
+  const paths = urls.map((u) => new URL(u).pathname.split("/").filter(Boolean));
+  if (!paths.length) return undefined;
+  const common: string[] = [];
+  for (let i = 0; ; i++) {
+    const seg = paths[0][i];
+    // Stop before any listing's last segment: the prefix must leave something after it.
+    if (seg === undefined || paths.some((p) => p[i] !== seg || i >= p.length - 1)) break;
+    common.push(seg);
+  }
+  return common.length ? `/${common.join("/")}/` : undefined;
 }
 
 /** URL words that mark lettings pages. We only list homes for sale, whatever a model picks. */
@@ -144,6 +236,7 @@ export async function collectLinks(spec: Spec, searchUrl: string): Promise<strin
 }
 
 async function collectAllLinks(spec: Spec, searchUrl: string): Promise<string[]> {
+  const get = (u: string) => politeFetch(u);
   const links = new Set<string>();
   if (spec.index.sitemap) {
     const pattern = safeRegex(spec.index.linkPattern);
@@ -157,9 +250,35 @@ async function collectAllLinks(spec: Spec, searchUrl: string): Promise<string[]>
     }
     return [...links];
   }
+  const maxPages = Math.min(spec.index.maxPages ?? 5, 10);
+  if (spec.index.paginate) {
+    // Walk the results' own page links, breadth first. robots.txt may forbid some (Winkworth
+    // disallows "&pageIndex="): those are skipped, not fatal.
+    const queue = [searchUrl];
+    const seen = new Set(queue);
+    for (let n = 0; queue.length && n < maxPages; n++) {
+      const page = queue.shift()!;
+      let fetched: { html: string; finalUrl: string };
+      try {
+        fetched = await get(page);
+      } catch (e) {
+        if (page === searchUrl) throw e;
+        if (e instanceof Blocked) continue;
+        continue;
+      }
+      extractIndexLinks(fetched.html, fetched.finalUrl, spec).links.forEach((l) => links.add(l));
+      for (const l of pageLinks(fetched.html, fetched.finalUrl)) {
+        if (!seen.has(l) && isPaginationOf(searchUrl, l)) {
+          seen.add(l);
+          queue.push(l);
+        }
+      }
+    }
+    return [...links];
+  }
   let page: string | undefined = searchUrl;
-  for (let i = 0; page && i < Math.min(spec.index.maxPages ?? 5, 10); i++) {
-    const { html, finalUrl } = await politeFetch(page);
+  for (let i = 0; page && i < maxPages; i++) {
+    const { html, finalUrl } = await get(page);
     const res = extractIndexLinks(html, finalUrl, spec);
     res.links.forEach((l) => links.add(l));
     page = res.next && res.next !== page ? res.next : undefined;

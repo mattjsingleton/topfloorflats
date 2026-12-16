@@ -9,6 +9,7 @@ import {
   isSpec,
   jsonToHtml,
   matchesLinkPattern,
+  missingCore,
   normaliseDataFields,
   parseBedrooms,
   parsePostcode,
@@ -194,5 +195,38 @@ describe("listing status", () => {
   it("knows which statuses are still for sale", () => {
     for (const st of [undefined, "", "For Sale", "Available", "New Instruction", "Price Reduced", "Offers in excess of"]) expect(isForSale(st)).toBe(true);
     for (const st of ["Sold", "Sold STC", "SSTC", "Sale Agreed", "Under Offer", "Reserved", "Withdrawn", "To Let", "Let Agreed"]) expect(isForSale(st)).toBe(false);
+  });
+});
+
+describe("fallbacks", () => {
+  it("reads a price from an Offer item in a JSON-LD @graph", () => {
+    const html = `<script type="application/ld+json">{"@context":"http://schema.org","@graph":[{"@type":"Place","address":{"streetAddress":"Brunswick Terrace","addressLocality":"Beckenham","postalCode":"BR3"}},{"@type":"Offer","price":"1,650,000","priceCurrency":"Pound"}]}</script>`;
+    const x = extractListing(html, "https://a.example/p/1", undefined);
+    expect(x.price).toBe(1650000);
+    expect(x.postcode).toBe("BR3");
+  });
+  it("prefers a full description over a rule that hits a heading", () => {
+    const long = "A five bedroom townhouse on Brunswick Terrace with over 3,300 sq ft of living space, two roof terraces and underground parking.";
+    const html = `<meta property="og:description" content="${long}"><h2 class="d">Description</h2>`;
+    const spec: Spec = { ...SPEC, fields: { description: { selector: "h2.d" } } };
+    expect(extractListing(html, "https://a.example/", spec).description).toBe(long);
+    expect(missingCore(extractListing(html, "https://a.example/", spec))).toEqual(["price", "address"]);
+  });
+});
+
+describe("pages with several JSON-LD blocks", () => {
+  const desc = "Exceptional six-bedroom double-fronted semi-detached period home on a tree-lined street moments from New Beckenham Station.";
+  const html = `<script type="application/ld+json">{"@type":"Place","description":"Local area surrounding the property","containsPlace":[{"@type":"School","description":"Primary school, 0.31 miles away"}]}</script>
+    <script type="application/ld+json">{"@type":"RealEstateListing","description":"${desc}","mainEntity":{"@type":"House","address":{"streetAddress":"Copers Cope Road","addressLocality":"Beckenham","postalCode":"BR3 1NR"},"numberOfBedrooms":5,
+      "subjectOf":[{"@type":"MediaObject","name":"Floorplan","contentUrl":"/fp/1.jpg"},{"@type":"MediaObject","name":"Energy Performance Certificate","contentUrl":"/epc/1.jpg"}]},"offers":{"@type":"Offer","price":1800000}}</script>`;
+
+  it("lets a json rule find its path in whichever block has it", () => {
+    const spec: Spec = { ...SPEC, fields: { address: { selector: "script[type='application/ld+json']", attr: "json", jsonPath: "mainEntity.address.streetAddress" } } };
+    expect(extractListing(html, "https://a.example/p/1", spec).address).toBe("Copers Cope Road");
+  });
+
+  it("falls back to the listing's block: nested address, longest description, floorplan", () => {
+    const x = extractListing(html, "https://a.example/p/1", undefined);
+    expect(x).toMatchObject({ price: 1800000, address: "Copers Cope Road, Beckenham, BR3 1NR", postcode: "BR3 1NR", bedrooms: 5, description: desc, floorplan: "https://a.example/fp/1.jpg" });
   });
 });

@@ -39,6 +39,8 @@
     "SPEC_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
     "CLEF_MODEL": "clef-flash",
     "AREA_OUTCODES": "BR3,BR2,SE20,SE26",
+    // For listings with no postcode (jdm shows only the town). "Bromley" is left out: it spans BR1 too.
+    "AREA_TOWNS": "Beckenham,Penge,Anerley,Sydenham,Shortlands,Elmers End,Eden Park,Park Langley,Kent House,Clock House,Hayes,Keston,Bromley Common",
     "EPC_API_BASE": "https://epc.opendatacommunities.org/api/v1"
   }
   // Secrets: wrangler secret put ADMIN_TOKEN, and optionally EPC_AUTH ("email:apikey").

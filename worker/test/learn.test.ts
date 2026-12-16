@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
-import { learnSpec, specWorksFor } from "../src/learn";
+import { fieldHints, learnSpec, specWorksFor } from "../src/learn";
 import { GATSBY_PAGE_DATA } from "../src/spec";
 import { GATSBY_ORIGIN, GATSBY_SITE, PLAIN_ORIGIN, PLAIN_SITE, fakeFetch } from "./fixtures";
 
@@ -30,7 +30,7 @@ describe("learnSpec on a JavaScript-only (Gatsby) site", () => {
     const f = fakeFetch({ [GATSBY_ORIGIN]: GATSBY_SITE });
     vi.stubGlobal("fetch", f.fn);
     const { env, prompts } = fakeEnv([
-      [/Write ONLY the "index" part/, { index: { linkSelector: "a.property-card" } }], // nothing like that in the HTML
+      [/links on the property sales results page/, { groups: [] }], // the page has no listing links in its HTML
       // Like the real model once did, it also picks the lettings group; that must be dropped.
       [/sitemaps of/, (p: string) => ({ groups: [/\/property-for-sale\//, /\/property-to-rent\//].map((re) => Number(new RegExp(`\\[(\\d+)\\] [^\\n]*${re.source}`).exec(p)![1])) })],
       [/Two property pages/, { fields: { price: { selector: ".price" }, description: { selector: ".desc" } } }], // HTML has neither
@@ -64,8 +64,8 @@ describe("learnSpec on a JavaScript-only (Gatsby) site", () => {
 
   it("fails clearly when neither the page nor a sitemap has listings", async () => {
     vi.stubGlobal("fetch", fakeFetch({ [GATSBY_ORIGIN]: { "/property/for-sale/in-london/": GATSBY_SITE["/property/for-sale/in-london/"] } }).fn);
-    const { env } = fakeEnv([[/Write ONLY the "index" part/, { index: { linkSelector: "a.card" } }]]);
-    await expect(learnSpec(env, `${GATSBY_ORIGIN}/property/for-sale/in-london/`)).rejects.toThrow(/found only 0 property links \(index page and sitemap\)/);
+    const { env } = fakeEnv([[/links on the property sales results page/, { groups: [] }]]);
+    await expect(learnSpec(env, `${GATSBY_ORIGIN}/property/for-sale/in-london/`)).rejects.toThrow("found only 0 property links (index page, sitemap)");
   });
 });
 
@@ -83,7 +83,11 @@ describe("learnSpec on a plain HTML site", () => {
     const f = fakeFetch({ [PLAIN_ORIGIN]: PLAIN_SITE });
     vi.stubGlobal("fetch", f.fn);
     const { env } = fakeEnv([
-      [/Write ONLY the "index" part/, { index: { linkSelector: "a.result", linkPattern: "/property/\\d+" } }],
+      // Picks the listing groups and suggests a prefix; the pattern is built and checked in code.
+      [/links on the property sales results page/, (p: string) => ({
+        groups: [...p.matchAll(/\[(\d+)\] [^\n]*\/property\/\d/g)].map((m) => Number(m[1])),
+        prefix: "/property/",
+      })],
       [/Two property pages/, {
         fields: {
           title: { selector: "h1.prop-title" },
@@ -97,8 +101,37 @@ describe("learnSpec on a plain HTML site", () => {
     ]);
     const r = await learnSpec(env, `${PLAIN_ORIGIN}/sales/`);
     expect(r.score).toBe(1);
-    expect(r.spec.index.linkSelector).toBe("a.result");
+    expect(r.spec.index).toEqual({ linkSelector: "a[href]", linkPattern: "^/property/[^?#]+", paginate: true, maxPages: 10 });
     expect(r.spec.dataUrl).toBeUndefined();
     expect(f.requested.some((u) => u.includes("sitemap"))).toBe(false);
+  });
+});
+
+describe("correcting missed fields", () => {
+  it("points at where the missing values are", () => {
+    const html = `<html><body><main><div class="details"><h1>Copers Cope Road, Beckenham, BR3</h1><div class="h3 price">£260,000 Asking Price</div></div>
+      <div class="summary">${"A recently refurbished one bedroom flat with a garage, close to the High Street and two stations. ".repeat(4)}</div></main>
+      <script type="application/ld+json">{"@type":"Residence","address":{"streetAddress":"Copers Cope Road","postalCode":"BR3 1PA"}}</script></body></html>`;
+    const h = fieldHints(html, ["price", "address", "description"]);
+    expect(h).toContain('price: main > div.details > div.h3.price → "£260,000 Asking Price"');
+    expect(h).toContain('address: main > div.details > h1 → "Copers Cope Road, Beckenham, BR3"');
+    expect(h.some((x) => x.startsWith("description: main > div.summary"))).toBe(true);
+    expect(h).toContain('address: JSON-LD block 1, jsonPath "address.postalCode" → "BR3 1PA"');
+  });
+
+  it("asks once more for just the missing fields, with hints, and keeps the better spec", async () => {
+    vi.stubGlobal("fetch", fakeFetch({ [PLAIN_ORIGIN]: PLAIN_SITE }).fn);
+    const { env, prompts } = fakeEnv([
+      [/links on the property sales results page/, (p: string) => ({ groups: [...p.matchAll(/\[(\d+)\] [^\n]*\/property\/\d/g)].map((m) => Number(m[1])), prefix: "/property/" })],
+      // First attempt gets the price wrong.
+      [/Two property pages/, { fields: { price: { selector: ".nope" }, address: { selector: ".prop-address" }, description: { selector: ".prop-desc" } } }],
+      [/got nothing for price/, { fields: { price: { selector: ".prop-price" } } }],
+    ]);
+    const r = await learnSpec(env, `${PLAIN_ORIGIN}/sales/`);
+    expect(r.score).toBe(1);
+    expect(r.spec.fields.price).toEqual({ selector: ".prop-price" });
+    const correction = prompts.find((p) => /got nothing for price/.test(p))!;
+    expect(correction).toContain("div.prop-price");
+    expect(correction).toContain("£300,000");
   });
 });

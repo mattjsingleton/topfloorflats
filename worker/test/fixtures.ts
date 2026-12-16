@@ -66,10 +66,13 @@ const plainListing = (title: string, price: string, address: string, desc: strin
   <img class="prop-floorplan" src="/fp/x.jpg"></body></html>`;
 
 export const PLAIN_SITE: Record<string, string> = {
-  "/robots.txt": "User-agent: *\nDisallow: /admin\n",
-  "/sales/": `<html><body><div class="results">
-    <a class="result" href="/property/1/manor-road">Manor Road</a><a class="result" href="/property/2/foxgrove-road">Foxgrove Road</a>
-    <a href="/valuation">Valuation</a></div></body></html>`,
+  "/robots.txt": "User-agent: *\nDisallow: /admin\nDisallow: /*?page=3\n",
+  "/sales/": `<html><body><nav><a href="/">Home</a><a href="/sales/">Buy</a><a href="/lettings/">Rent</a><a href="/valuation">Valuation</a><a href="/about">About</a></nav>
+    <div class="results"><a class="result" href="/property/1/manor-road">Manor Road</a><a class="result" href="/property/2/foxgrove-road">Foxgrove Road</a>
+    <a href="/property/to-let/9/x-road">Let</a></div><a class="next" href="/sales/?page=2">2</a></body></html>`,
+  "/sales/?page=2": `<html><body><div class="results"><a class="result" href="/property/3/hayne-road">Hayne Road</a>
+    <a href="/sales/?page=3">3</a></div></body></html>`,
+  "/sales/?page=3": `<html><body><div class="results"><a class="result" href="/property/4/kelsey-road">Kelsey Road</a></div></body></html>`,
   "/property/1/manor-road": plainListing("1 bedroom flat", "£300,000", "Manor Road, Beckenham, BR3",
     "An exquisite one bedroom apartment occupying the top floor of a period conversion, with an open plan kitchen and a bedroom with en suite."),
   "/property/2/foxgrove-road": plainListing("2 bedroom flat", "£380,000", "Foxgrove Road, Beckenham, BR3",
