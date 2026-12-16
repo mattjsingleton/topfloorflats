@@ -2,12 +2,17 @@
 
 export const USER_AGENT = "TopFloorFlatsBot/0.1 (+https://topfloorflats.com/bot; listings link back to the agent)";
 
-const robotsCache = new Map<string, string[]>();
+export interface RobotsRule {
+  allow: boolean;
+  path: string;
+}
 
-/** Disallow rules that apply to us (our UA or "*"). Simple prefix matching, which covers agent sites. */
-async function disallowRules(origin: string): Promise<string[]> {
+const robotsCache = new Map<string, RobotsRule[]>();
+
+/** Allow/Disallow rules that apply to us (our UA's group, else "*"). */
+async function robotsRules(origin: string): Promise<RobotsRule[]> {
   if (robotsCache.has(origin)) return robotsCache.get(origin)!;
-  let rules: string[] = [];
+  let rules: RobotsRule[] = [];
   try {
     const res = await fetch(`${origin}/robots.txt`, { headers: { "user-agent": USER_AGENT } });
     if (res.ok) rules = parseRobots(await res.text());
@@ -18,34 +23,55 @@ async function disallowRules(origin: string): Promise<string[]> {
   return rules;
 }
 
-export function parseRobots(txt: string, agent = "topfloorflatsbot"): string[] {
-  const groups: Array<{ agents: string[]; disallow: string[] }> = [];
-  let cur: { agents: string[]; disallow: string[] } | undefined;
+export function parseRobots(txt: string, agent = "topfloorflatsbot"): RobotsRule[] {
+  const groups: Array<{ agents: string[]; rules: RobotsRule[] }> = [];
+  let cur: { agents: string[]; rules: RobotsRule[] } | undefined;
   let lastWasAgent = false;
   for (const raw of txt.split(/\r?\n/)) {
     const line = raw.replace(/#.*/, "").trim();
     const m = /^([a-z-]+)\s*:\s*(.*)$/i.exec(line);
     if (!m) continue;
     const [, key, value] = m;
-    if (key.toLowerCase() === "user-agent") {
-      if (!cur || !lastWasAgent) groups.push((cur = { agents: [], disallow: [] }));
+    const k = key.toLowerCase();
+    if (k === "user-agent") {
+      if (!cur || !lastWasAgent) groups.push((cur = { agents: [], rules: [] }));
       cur.agents.push(value.toLowerCase());
       lastWasAgent = true;
     } else {
       lastWasAgent = false;
-      if (cur && key.toLowerCase() === "disallow" && value) cur.disallow.push(value);
+      // An empty Disallow means "nothing is disallowed", so it adds no rule.
+      if (cur && (k === "disallow" || k === "allow") && value) cur.rules.push({ allow: k === "allow", path: value });
     }
   }
   const mine = groups.filter((g) => g.agents.some((a) => agent.includes(a) && a !== "*"));
   const chosen = mine.length ? mine : groups.filter((g) => g.agents.includes("*"));
-  return chosen.flatMap((g) => g.disallow);
+  return chosen.flatMap((g) => g.rules);
+}
+
+/** Does a robots.txt path pattern match? "*" is any run of characters, a trailing "$" anchors the end. */
+export function robotsMatch(pattern: string, path: string): boolean {
+  const anchored = pattern.endsWith("$");
+  const body = anchored ? pattern.slice(0, -1) : pattern;
+  const re = body
+    .split("*")
+    .map((s) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&"))
+    .join(".*");
+  return new RegExp(`^${re}${anchored ? "$" : ""}`).test(path);
+}
+
+/** RFC 9309: the longest matching rule wins, and Allow wins a tie. */
+export function isAllowed(rules: RobotsRule[], path: string): boolean {
+  let best: RobotsRule | undefined;
+  for (const r of rules) {
+    if (!robotsMatch(r.path, path)) continue;
+    if (!best || r.path.length > best.path.length || (r.path.length === best.path.length && r.allow)) best = r;
+  }
+  return !best || best.allow;
 }
 
 export async function allowed(url: string): Promise<boolean> {
   const u = new URL(url);
-  const rules = await disallowRules(u.origin);
-  const path = u.pathname + u.search;
-  return !rules.some((r) => path.startsWith(r.replace(/\*.*$/, "")));
+  return isAllowed(await robotsRules(u.origin), u.pathname + u.search);
 }
 
 export class Blocked extends Error {}

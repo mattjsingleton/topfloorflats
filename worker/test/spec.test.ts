@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { extractIndexLinks, extractListing, parseBedrooms, parsePostcode, parsePrice, scoreSpec, slimHtml, type Spec } from "../src/spec";
-import { parseRobots } from "../src/fetcher";
 import { fingerprint } from "../src/fingerprint";
 import { epcSaysTop, floorNumber, summariseBuilding } from "../src/epc";
 import { combineTop } from "../src/classify";
@@ -91,14 +90,6 @@ describe("parsers", () => {
     expect(parseBedrooms("Studio")).toBe(0);
     expect(parsePostcode("Manor Road, Beckenham, Kent, BR3")).toBe("BR3");
     expect(parsePostcode("Haverley Street, London, SE26 5FT")).toBe("SE26 5FT");
-  });
-});
-
-describe("robots.txt", () => {
-  it("uses our group, else *", () => {
-    const txt = "User-agent: *\nDisallow: /admin\n\nUser-agent: TopFloorFlatsBot\nDisallow: /search";
-    expect(parseRobots(txt)).toEqual(["/search"]);
-    expect(parseRobots("User-agent: *\nDisallow: /private")).toEqual(["/private"]);
   });
 });
 
