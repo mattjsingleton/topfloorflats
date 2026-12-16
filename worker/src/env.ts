@@ -1,0 +1,20 @@
+export interface Env {
+  DB: D1Database;
+  AI: Ai;
+  CRAWL: Queue<CrawlMessage>;
+  /** Workers AI text model used to write extraction specs. */
+  SPEC_MODEL: string;
+  /** "clef" (more accurate) or "clef-flash" (faster, cheaper). */
+  CLEF_MODEL: "clef" | "clef-flash";
+  /** Comma-separated postcode districts to keep, e.g. "BR3,SE20,SE26". Empty = keep all. */
+  AREA_OUTCODES: string;
+  EPC_API_BASE: string;
+  /** "email:apikey" for the EPC register. Optional secret. */
+  EPC_AUTH?: string;
+  /** Bearer token for /admin routes. Secret. */
+  ADMIN_TOKEN?: string;
+}
+
+export type CrawlMessage =
+  | { type: "agent"; agentId: number }
+  | { type: "listing"; agentId: number; url: string };

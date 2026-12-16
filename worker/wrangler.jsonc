@@ -1,0 +1,43 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "topfloorflats-crawler",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+
+  // Daily crawl at 05:17 UTC.
+  "triggers": { "crons": ["17 5 * * *"] },
+
+  "ai": { "binding": "AI" },
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "topfloorflats",
+      "database_id": "REPLACE_WITH_D1_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  "queues": {
+    "producers": [{ "binding": "CRAWL", "queue": "topfloorflats-crawl" }],
+    "consumers": [
+      {
+        "queue": "topfloorflats-crawl",
+        "max_batch_size": 3,
+        "max_batch_timeout": 10,
+        "max_concurrency": 2,
+        "max_retries": 3
+      }
+    ]
+  },
+
+  "vars": {
+    "SPEC_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    "CLEF_MODEL": "clef-flash",
+    "AREA_OUTCODES": "BR3,BR2,SE20,SE26",
+    "EPC_API_BASE": "https://epc.opendatacommunities.org/api/v1"
+  }
+  // Secrets: wrangler secret put ADMIN_TOKEN, and optionally EPC_AUTH ("email:apikey").
+}

@@ -1,0 +1,13 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "topfloorflats-site",
+  "main": ".svelte-kit/cloudflare/_worker.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": { "binding": "ASSETS", "directory": ".svelte-kit/cloudflare" },
+  "observability": { "enabled": true },
+  // Same database the crawler writes to; the site only reads.
+  "d1_databases": [
+    { "binding": "DB", "database_name": "topfloorflats", "database_id": "REPLACE_WITH_D1_ID" }
+  ]
+}
