@@ -4,6 +4,7 @@ import {
   extractIndexLinks,
   extractListing,
   getPath,
+  isForSale,
   isGatsby,
   isSpec,
   jsonToHtml,
@@ -186,5 +187,12 @@ describe("linkPattern", () => {
     expect(matchesLinkPattern(/^\/property-to-rent\//, "https://a.example/property-for-sale/x/1/")).toBe(false);
     const spec: Spec = { version: 1, index: { linkSelector: "a", linkPattern: "^/property/\\d+" }, fields: {} };
     expect(extractIndexLinks("<a href='/property/1'>a</a><a href='/about'>b</a>", "https://a.example/", spec).links).toEqual(["https://a.example/property/1"]);
+  });
+});
+
+describe("listing status", () => {
+  it("knows which statuses are still for sale", () => {
+    for (const st of [undefined, "", "For Sale", "Available", "New Instruction", "Price Reduced", "Offers in excess of"]) expect(isForSale(st)).toBe(true);
+    for (const st of ["Sold", "Sold STC", "SSTC", "Sale Agreed", "Under Offer", "Reserved", "Withdrawn", "To Let", "Let Agreed"]) expect(isForSale(st)).toBe(false);
   });
 });

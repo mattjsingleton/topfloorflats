@@ -245,6 +245,11 @@ export function safeRegex(s?: string): RegExp | undefined {
   }
 }
 
+const OFF_MARKET = /\b(sold|sale agreed|under offer|stc|sstc|reserved|withdrawn|exchanged|completed|to let|let agreed|let)\b/i;
+
+/** Is a listing with this status text still on the market for sale? No status counts as yes. */
+export const isForSale = (status?: string) => !status || !OFF_MARKET.test(status);
+
 /** A spec is good enough if most sample pages yield the core fields. */
 export function scoreSpec(samples: Extracted[]): number {
   if (!samples.length) return 0;

@@ -21,6 +21,11 @@ describe("sitemaps", () => {
     const links = await collectLinks(spec, `${GATSBY_ORIGIN}/property/for-sale/in-london/`);
     expect(links).toHaveLength(3);
     expect(links.every((l) => l.includes("/property-for-sale/"))).toBe(true);
+    // Even a pattern that also takes in lettings never yields them.
+    const loose: Spec = { version: 1, index: { sitemap: "/sitemap-pages.xml", linkPattern: "/property-" }, fields: {} };
+    const all = await collectLinks(loose, `${GATSBY_ORIGIN}/property/for-sale/in-london/`);
+    expect(all.some((l) => l.includes("to-rent"))).toBe(false);
+    expect(all).toHaveLength(3);
   });
 });
 

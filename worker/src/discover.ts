@@ -131,8 +131,19 @@ export function shapeRegex(shape: string): string {
   return `^/${body}/?${query !== undefined ? "\\?.*" : ""}$`;
 }
 
-/** Listing URLs for an agent, from its index page(s) or its sitemap, as the spec says. */
+/** Listing URLs for an agent, from its index page(s) or its sitemap, as the spec says. Never lettings pages. */
 export async function collectLinks(spec: Spec, searchUrl: string): Promise<string[]> {
+  const isLetting = (u: string) => {
+    try {
+      return LETTINGS_URL.test(new URL(u).pathname);
+    } catch {
+      return true;
+    }
+  };
+  return (await collectAllLinks(spec, searchUrl)).filter((u) => !isLetting(u));
+}
+
+async function collectAllLinks(spec: Spec, searchUrl: string): Promise<string[]> {
   const links = new Set<string>();
   if (spec.index.sitemap) {
     const pattern = safeRegex(spec.index.linkPattern);

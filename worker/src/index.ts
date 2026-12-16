@@ -1,5 +1,5 @@
 import type { CrawlMessage, Env } from "./env";
-import { extractListing, type Extracted, type Spec } from "./spec";
+import { extractListing, isForSale, type Extracted, type Spec } from "./spec";
 import { Blocked, Gone, politeFetch, sha256 } from "./fetcher";
 import { fingerprint } from "./fingerprint";
 import { PASS_SCORE, findSearchUrl, learnSpec, specWorksFor } from "./learn";
@@ -137,8 +137,17 @@ async function crawlAgent(env: Env, agentId: number) {
   const gone = existing.results.filter((r) => !links.has(r.url)).map((r) => r.url);
   for (const url of gone) await env.DB.prepare("UPDATE listings SET removed_at = datetime('now') WHERE url = ?").bind(url).run();
 
+  // Sold listings linger in sitemaps for months: re-check those weekly, not daily.
+  const resting = new Set(
+    (
+      await env.DB.prepare("SELECT url FROM listings WHERE agent_id = ? AND for_sale = 0 AND last_seen > datetime('now', '-7 days')")
+        .bind(agentId)
+        .all<{ url: string }>()
+    ).results.map((r) => r.url),
+  );
+
   // Stagger listing fetches 3s apart; sendBatch takes at most 100 messages.
-  const queued = seen.slice(0, MAX_LISTINGS_PER_AGENT);
+  const queued = seen.filter((u) => !resting.has(u)).slice(0, MAX_LISTINGS_PER_AGENT);
   for (let i = 0; i < queued.length; i += 100) {
     await env.CRAWL.sendBatch(queued.slice(i, i + 100).map((url, j) => ({ body: { type: "listing" as const, agentId, url }, delaySeconds: Math.min((i + j) * 3, 900) })));
   }
@@ -169,15 +178,21 @@ async function processListing(env: Env, agentId: number, url: string) {
   const x = extractListing(page.doc, page.url, spec);
   const hash = await sha256(JSON.stringify(x));
 
+  // Off the market (sold, under offer, ...): keep the row, hide it from the site.
+  const forSale = isForSale(x.status);
   const prev = await env.DB.prepare("SELECT content_hash, classified_at FROM listings WHERE url = ?").bind(url).first<{ content_hash: string; classified_at: string | null }>();
-  if (prev && prev.content_hash === hash && prev.classified_at) {
-    await env.DB.prepare("UPDATE listings SET last_seen = datetime('now'), removed_at = NULL WHERE url = ?").bind(url).run();
+  if (prev && prev.content_hash === hash && (prev.classified_at || !forSale)) {
+    await env.DB.prepare(
+      "UPDATE listings SET last_seen = datetime('now'), for_sale = ?2, removed_at = CASE WHEN ?2 THEN NULL ELSE COALESCE(removed_at, datetime('now')) END WHERE url = ?1",
+    )
+      .bind(url, forSale ? 1 : 0)
+      .run();
     return;
   }
 
   const typeText = `${x.propertyType ?? ""} ${x.title ?? ""}`;
   const obviousHouse = HOUSE.test(typeText) && !FLAT.test(typeText);
-  const relevant = inArea(env, x) && !obviousHouse && /sale|available|^$/i.test(x.status ?? "");
+  const relevant = forSale && inArea(env, x) && !obviousHouse;
 
   let c: Awaited<ReturnType<typeof classify>> | undefined;
   let epcTop: boolean | null = null;
@@ -193,11 +208,12 @@ async function processListing(env: Env, agentId: number, url: string) {
 
   await env.DB.prepare(
     `INSERT INTO listings (agent_id, url, content_hash, title, price, address, postcode, bedrooms, is_flat, description, floorplan_url, image_url,
-       floor_label, top_prob, top_prob_clef, stated_top_prob, epc_top, epc_floor, classified_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+       floor_label, top_prob, top_prob_clef, stated_top_prob, epc_top, epc_floor, classified_at, status, for_sale, removed_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, CASE WHEN ?21 THEN NULL ELSE datetime('now') END)
      ON CONFLICT(url) DO UPDATE SET content_hash=?3, title=?4, price=?5, address=?6, postcode=?7, bedrooms=?8, is_flat=?9, description=?10,
        floorplan_url=?11, image_url=?12, floor_label=?13, top_prob=?14, top_prob_clef=?15, stated_top_prob=?16, epc_top=?17, epc_floor=?18,
-       classified_at=?19, last_seen=datetime('now'), removed_at=NULL`,
+       classified_at=?19, status=?20, for_sale=?21, last_seen=datetime('now'),
+       removed_at=CASE WHEN ?21 THEN NULL ELSE COALESCE(listings.removed_at, datetime('now')) END`,
   )
     .bind(
       agentId,
@@ -219,6 +235,8 @@ async function processListing(env: Env, agentId: number, url: string) {
       epcTop == null ? null : epcTop ? 1 : 0,
       epcFloor,
       c ? new Date().toISOString() : null,
+      x.status ?? null,
+      forSale ? 1 : 0,
     )
     .run();
 }
