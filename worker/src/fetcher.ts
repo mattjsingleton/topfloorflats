@@ -7,20 +7,31 @@ export interface RobotsRule {
   path: string;
 }
 
-const robotsCache = new Map<string, RobotsRule[]>();
+const robotsCache = new Map<string, { rules: RobotsRule[]; sitemaps: string[] }>();
 
-/** Allow/Disallow rules that apply to us (our UA's group, else "*"). */
-async function robotsRules(origin: string): Promise<RobotsRule[]> {
+async function robots(origin: string): Promise<{ rules: RobotsRule[]; sitemaps: string[] }> {
   if (robotsCache.has(origin)) return robotsCache.get(origin)!;
-  let rules: RobotsRule[] = [];
+  let parsed = { rules: [] as RobotsRule[], sitemaps: [] as string[] };
   try {
     const res = await fetch(`${origin}/robots.txt`, { headers: { "user-agent": USER_AGENT } });
-    if (res.ok) rules = parseRobots(await res.text());
+    if (res.ok) {
+      const txt = await res.text();
+      parsed = { rules: parseRobots(txt), sitemaps: parseSitemapLines(txt) };
+    }
   } catch {
     /* no robots.txt → allowed */
   }
-  robotsCache.set(origin, rules);
-  return rules;
+  robotsCache.set(origin, parsed);
+  return parsed;
+}
+
+/** Sitemap URLs a site advertises in robots.txt. */
+export async function robotsSitemaps(origin: string): Promise<string[]> {
+  return (await robots(origin)).sitemaps;
+}
+
+export function parseSitemapLines(txt: string): string[] {
+  return [...txt.matchAll(/^\s*sitemap\s*:\s*(\S+)/gim)].map((m) => m[1]);
 }
 
 export function parseRobots(txt: string, agent = "topfloorflatsbot"): RobotsRule[] {
@@ -71,21 +82,24 @@ export function isAllowed(rules: RobotsRule[], path: string): boolean {
 
 export async function allowed(url: string): Promise<boolean> {
   const u = new URL(url);
-  return isAllowed(await robotsRules(u.origin), u.pathname + u.search);
+  return isAllowed((await robots(u.origin)).rules, u.pathname + u.search);
 }
 
 export class Blocked extends Error {}
+/** The page no longer exists (404/410): the listing has gone, so don't retry. */
+export class Gone extends Error {}
 
-export async function politeFetch(url: string): Promise<{ html: string; finalUrl: string }> {
+export async function politeFetch(url: string): Promise<{ html: string; finalUrl: string; contentType: string }> {
   if (!(await allowed(url))) throw new Blocked(`robots.txt disallows ${url}`);
   const res = await fetch(url, {
-    headers: { "user-agent": USER_AGENT, accept: "text/html,application/xhtml+xml" },
+    headers: { "user-agent": USER_AGENT, accept: "text/html,application/xhtml+xml,application/json;q=0.9,application/xml;q=0.9,*/*;q=0.5" },
     redirect: "follow",
     cf: { cacheTtl: 3600 },
   } as RequestInit);
   if (res.status === 403 || res.status === 429) throw new Blocked(`${res.status} from ${url}`);
+  if (res.status === 404 || res.status === 410) throw new Gone(`${res.status} from ${url}`);
   if (!res.ok) throw new Error(`${res.status} fetching ${url}`);
-  return { html: await res.text(), finalUrl: res.url || url };
+  return { html: await res.text(), finalUrl: res.url || url, contentType: (res.headers.get("content-type") ?? "").split(";")[0] };
 }
 
 export async function fetchImageBase64(url: string, maxBytes = 3_500_000): Promise<{ content_type: string; base64: string } | undefined> {

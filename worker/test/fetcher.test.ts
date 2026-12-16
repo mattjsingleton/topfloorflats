@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isAllowed, parseRobots, robotsMatch } from "../src/fetcher";
+import { isAllowed, parseRobots, parseSitemapLines, robotsMatch } from "../src/fetcher";
 
 describe("robots.txt", () => {
   it("uses our group, else *", () => {
@@ -32,5 +32,14 @@ describe("robots.txt", () => {
     expect(robotsMatch("/a.b", "/axb")).toBe(false);
     expect(robotsMatch("/p$", "/p")).toBe(true);
     expect(robotsMatch("/p$", "/p/1")).toBe(false);
+  });
+});
+
+describe("robots.txt sitemaps", () => {
+  it("reads Sitemap lines", () => {
+    expect(parseSitemapLines("User-agent: *\nDisallow: /email/\nSitemap: https://a.example/sitemap.xml\nsitemap:https://a.example/properties.xml")).toEqual([
+      "https://a.example/sitemap.xml",
+      "https://a.example/properties.xml",
+    ]);
   });
 });
