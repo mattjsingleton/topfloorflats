@@ -268,7 +268,9 @@ export function safeRegex(s?: string): RegExp | undefined {
   }
 }
 
-const OFF_MARKET = /\b(sold|sale agreed|under offer|stc|sstc|reserved|withdrawn|exchanged|completed|to let|let agreed|let)\b/i;
+// Includes schema.org availability values, which some agents use as the status
+// (Winkworth shows "Under Offer" and marks it LimitedAvailability).
+const OFF_MARKET = /\b(sold|sale agreed|under offer|stc|sstc|reserved|withdrawn|exchanged|completed|to let|let agreed|let|LimitedAvailability|SoldOut|OutOfStock|Discontinued)\b/i;
 
 /** Is a listing with this status text still on the market for sale? No status counts as yes. */
 export const isForSale = (status?: string) => !status || !OFF_MARKET.test(status);

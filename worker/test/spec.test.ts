@@ -195,6 +195,8 @@ describe("listing status", () => {
   it("knows which statuses are still for sale", () => {
     for (const st of [undefined, "", "For Sale", "Available", "New Instruction", "Price Reduced", "Offers in excess of"]) expect(isForSale(st)).toBe(true);
     for (const st of ["Sold", "Sold STC", "SSTC", "Sale Agreed", "Under Offer", "Reserved", "Withdrawn", "To Let", "Let Agreed"]) expect(isForSale(st)).toBe(false);
+    expect(isForSale("https://schema.org/InStock")).toBe(true);
+    for (const st of ["https://schema.org/LimitedAvailability", "https://schema.org/SoldOut", "OutOfStock"]) expect(isForSale(st)).toBe(false);
   });
 });
 

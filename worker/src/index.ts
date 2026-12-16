@@ -134,8 +134,8 @@ async function crawlAgent(env: Env, agentId: number) {
 
   // Anything this agent no longer lists is gone (sold, withdrawn).
   const seen = [...links];
-  const existing = await env.DB.prepare("SELECT url FROM listings WHERE agent_id = ? AND removed_at IS NULL").bind(agentId).all<{ url: string }>();
-  const gone = existing.results.filter((r) => !links.has(r.url)).map((r) => r.url);
+  const existingAll = await env.DB.prepare("SELECT url, last_seen, removed_at FROM listings WHERE agent_id = ?").bind(agentId).all<{ url: string; last_seen: string; removed_at: string | null }>();
+  const gone = existingAll.results.filter((r) => r.removed_at == null && !links.has(r.url)).map((r) => r.url);
   for (const url of gone) await env.DB.prepare("UPDATE listings SET removed_at = datetime('now') WHERE url = ?").bind(url).run();
 
   // Sold listings linger in sitemaps for months: re-check those weekly, not daily.
@@ -147,8 +147,14 @@ async function crawlAgent(env: Env, agentId: number) {
     ).results.map((r) => r.url),
   );
 
+  // Never-seen listings first, then the longest unchecked, so the daily cap rotates through a
+  // big sitemap (KFH's lists hundreds of sold homes) instead of always taking the same first 300.
+  const lastSeen = new Map(existingAll.results.map((r) => [r.url, r.last_seen]));
+  const order = (u: string) => lastSeen.get(u) ?? "";
+  const candidates = seen.filter((u) => !resting.has(u)).sort((a, b) => order(a).localeCompare(order(b)));
+
   // Stagger listing fetches 3s apart; sendBatch takes at most 100 messages.
-  const queued = seen.filter((u) => !resting.has(u)).slice(0, spec.renderListings ? MAX_RENDERED_LISTINGS_PER_AGENT : MAX_LISTINGS_PER_AGENT);
+  const queued = candidates.slice(0, spec.renderListings ? MAX_RENDERED_LISTINGS_PER_AGENT : MAX_LISTINGS_PER_AGENT);
   for (let i = 0; i < queued.length; i += 100) {
     await env.CRAWL.sendBatch(queued.slice(i, i + 100).map((url, j) => ({ body: { type: "listing" as const, agentId, url }, delaySeconds: Math.min((i + j) * 3, 900) })));
   }

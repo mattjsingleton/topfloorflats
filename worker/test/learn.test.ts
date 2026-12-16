@@ -119,6 +119,15 @@ describe("correcting missed fields", () => {
     expect(h).toContain('address: JSON-LD block 1, jsonPath "address.postalCode" → "BR3 1PA"');
   });
 
+  it("finds floorplan images to point at", () => {
+    const html = `<main><div class="gallery"><img src="/img/front.jpg" alt="Front"><img class="plan" src="https://cdn.example/p/1/FLP_6Kcc_hd.jpg"></div>
+      <a class="btn" href="/files/floorplan-1.pdf">Floorplan</a></main>`;
+    expect(fieldHints(html, ["floorplan"])).toEqual([
+      'floorplan: main > div.gallery > img.plan [src="https://cdn.example/p/1/FLP_6Kcc_hd.jpg"]',
+      'floorplan: main > a.btn [href="/files/floorplan-1.pdf"]',
+    ]);
+  });
+
   it("asks once more for just the missing fields, with hints, and keeps the better spec", async () => {
     vi.stubGlobal("fetch", fakeFetch({ [PLAIN_ORIGIN]: PLAIN_SITE }).fn);
     const { env, prompts } = fakeEnv([

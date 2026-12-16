@@ -16,6 +16,7 @@ import {
   slimHtml,
   slimJson,
   toDataUrl,
+  type FieldName,
   type Spec,
 } from "./spec";
 import { politeFetch } from "./fetcher";
@@ -153,28 +154,31 @@ export async function learnSpec(env: Env, searchUrl: string): Promise<LearnResul
     "| rules:", JSON.stringify(spec.fields).slice(0, 600),
   );
 
-  // Step 2a: one correction round for core fields the rules missed, showing the model where on
-  // the page those values seem to be.
-  const missing = (["price", "address", "description"] as const).filter((f) => htmlSamples.filter((x) => missingCore(x).includes(f)).length * 2 > htmlSamples.length);
-  if (score < PASS_SCORE && missing.length) {
-    const hints = fieldHints(pages[0].html, [...missing]);
+  // Step 2a: one correction round for fields the rules missed, showing the model where on the
+  // page those values seem to be. Floorplans count too: they're how the floor gets read.
+  const floorplans = (s: Spec) => pages.filter((p) => extractListing(p.html, p.url, s).floorplan).length;
+  const missing: string[] = (["price", "address", "description"] as const).filter((f) => htmlSamples.filter((x) => missingCore(x).includes(f)).length * 2 > htmlSamples.length);
+  if (!floorplans(spec)) missing.push("floorplan");
+  if ((score < PASS_SCORE && missing.length) || missing.includes("floorplan")) {
+    const hints = fieldHints(pages[0].html, missing);
     if (hints.length) {
       const fix = (await askJson(
         env,
-        `These extraction rules got nothing for ${missing.join(", ")} on most sample pages:\n${JSON.stringify(Object.fromEntries(missing.map((f) => [f, spec.fields[f] ?? null])))}\n\nOn PAGE 1 (${pages[0].url}) the values appear to be here:\n${hints.join("\n")}\n\nReturn ONLY {"fields": {...}} with rules for ${missing.join(", ")} that read those values: a CSS selector for the element (prefer a stable id or class over the full path), or for JSON-LD {"selector": "script[type='application/ld+json']", "attr": "json", "jsonPath": "..."}.`,
+        `These extraction rules got nothing for ${missing.join(", ")} on most sample pages:\n${JSON.stringify(Object.fromEntries(missing.map((f) => [f, spec.fields[f as FieldName] ?? null])))}\n\nOn PAGE 1 (${pages[0].url}) the values appear to be here:\n${hints.join("\n")}\n\nReturn ONLY {"fields": {...}} with rules for ${missing.join(", ")} that read those values: a CSS selector for the element (prefer a stable id or class over the full path), or for JSON-LD {"selector": "script[type='application/ld+json']", "attr": "json", "jsonPath": "..."}.`,
       ).catch(() => ({}))) as { fields?: Spec["fields"] };
       const fixed: Spec = { ...spec, fields: { ...spec.fields, ...(fix.fields ?? {}) } };
       const fixedScore = scoreSpec(pages.map((p) => extractListing(p.html, p.url, fixed)));
-      console.log("learn: correction for", missing.join("+"), "scored", fixedScore, "| hints:", hints.length, "| rules:", JSON.stringify(fix.fields ?? null).slice(0, 400));
-      if (fixedScore > score) ({ spec, score } = { spec: fixed, score: fixedScore });
+      console.log("learn: correction for", missing.join("+"), "scored", fixedScore, "with", floorplans(fixed), "floorplans | hints:", hints.length, "| rules:", JSON.stringify(fix.fields ?? null).slice(0, 400));
+      if (fixedScore > score || (fixedScore === score && floorplans(fixed) > floorplans(spec))) ({ spec, score } = { spec: fixed, score: fixedScore });
     }
   }
 
-  // Step 2b: Gatsby sites often leave listing details out of the HTML and load them from page data.
-  if (score < PASS_SCORE && pages.some((p) => isGatsby(p.html))) {
+  // Step 2b: Gatsby sites often leave listing details (floorplans included) out of the HTML and
+  // load them from page data. Prefer that when it reads as well and finds more floorplans.
+  if ((score < PASS_SCORE || !floorplans(spec)) && pages.some((p) => isGatsby(p.html))) {
     const data = await learnDataFields(env, indexRule, pages.map((p) => p.url));
-    console.log("learn: fields from page data scored", data?.score ?? "n/a");
-    if (data && data.score > score) ({ spec, score } = data);
+    console.log("learn: fields from page data scored", data?.score ?? "n/a", "with", data?.floorplans ?? 0, "floorplans");
+    if (data && (data.score > score || (data.score === score && data.floorplans > floorplans(spec)))) ({ spec, score } = data);
   }
   // Step 2c: on a site whose index needed a browser, the listing pages may too.
   if (score < PASS_SCORE && indexRule.render && env.BROWSER) {
@@ -231,6 +235,18 @@ export function fieldHints(html: string, missing: string[]): string[] {
     let hits = innermost(els.filter((el) => textOf(el).length < 120 && DISTRICT_TEXT.test(textOf(el)) && /,|\broad\b|\bstreet\b|\bavenue\b/i.test(textOf(el))));
     if (!hits.length) hits = els.filter((el) => /^H[1-3]$/.test(el.tagName) && textOf(el).length < 120);
     out.push(...hits.slice(0, 4).map((el) => `address: ${cssPath(el)} → "${textOf(el)}"`));
+  }
+  if (missing.includes("floorplan")) {
+    const FLOORPLAN = /floor ?plan|(^|[^a-z])(flp|fp)([^a-z]|$)/i; // "…/FLP_6Kcc_hd.jpg" is a common CDN naming
+    const hits = parse(html)
+      .querySelectorAll("img, a, source, [data-src]")
+      .filter((el) => FLOORPLAN.test(["src", "href", "data-src", "alt", "title", "class", "srcset"].map((a) => el.getAttribute(a) ?? "").join(" ")));
+    out.push(
+      ...hits.slice(0, 4).map((el) => {
+        const attr = ["src", "data-src", "href"].find((a) => el.getAttribute(a)) ?? "src";
+        return `floorplan: ${cssPath(el)} [${attr}="${(el.getAttribute(attr) ?? "").slice(0, 120)}"]`;
+      }),
+    );
   }
   if (missing.includes("description")) {
     const long = els.filter((el) => textOf(el).length > 300);
@@ -343,7 +359,7 @@ export async function learnSitemapIndex(env: Env, pageUrl: string): Promise<{ in
 }
 
 /** Learn jsonPath field rules from listings' Gatsby page data. */
-async function learnDataFields(env: Env, index: Spec["index"], urls: string[]): Promise<{ spec: Spec; score: number } | undefined> {
+async function learnDataFields(env: Env, index: Spec["index"], urls: string[]): Promise<{ spec: Spec; score: number; floorplans: number } | undefined> {
   const base: Spec = { version: 1, index, dataUrl: GATSBY_PAGE_DATA, fields: {} };
   const docs = [] as Array<{ url: string; json: unknown }>;
   for (const url of urls) {
@@ -360,8 +376,8 @@ async function learnDataFields(env: Env, index: Spec["index"], urls: string[]): 
     `Each listing on this site has a JSON data file. Here are two. Write ONLY {"fields": {...}} where every rule is {"jsonPath": "dotted.path"}, starting from the top level shown. Use numeric segments for array items (e.g. "images.0.url") and add "all": true for features.\n\nLISTING 1 ${docs[0].url}\n${JSON.stringify(slimJson(docs[0].json)).slice(0, 12_000)}\n\nLISTING 2 ${docs[1].url}\n${JSON.stringify(slimJson(docs[1].json)).slice(0, 6_000)}`,
   ).catch(() => ({}))) as { fields?: Spec["fields"] };
   const spec: Spec = { ...base, fields: normaliseDataFields(f.fields ?? {}) };
-  const score = scoreSpec(docs.map((d) => extractListing(jsonToHtml(JSON.stringify(d.json)), d.url, spec)));
-  return { spec, score };
+  const samples = docs.map((d) => extractListing(jsonToHtml(JSON.stringify(d.json)), d.url, spec));
+  return { spec, score: scoreSpec(samples), floorplans: samples.filter((x) => x.floorplan).length };
 }
 
 /** Does an existing platform spec already work for this agent? Any failure (e.g. its sitemap path
