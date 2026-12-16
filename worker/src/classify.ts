@@ -107,6 +107,18 @@ export function reliableFloor(c: Pick<Classification, "floorLabel" | "floorConfi
   return c.floorConfidence >= 0.5 ? c.floorLabel : "not_stated";
 }
 
+const HOUSE = /\b(house|bungalow|cottage|detached|terraced?|townhouse|plot|land)\b/i;
+const FLAT = /\b(flat|apartment|maisonette|penthouse|studio)\b/i;
+
+/** Clearly a house, so not worth asking Clef. Cautious: the title or type must say house and
+ *  nothing (title, type, features, description) may say flat. Schema types are often generic:
+ *  Winkworth marks every listing "House", "1 bedroom flat/apartment" included. */
+export function obviousHouse(x: Pick<Extracted, "title" | "propertyType" | "features" | "description">): boolean {
+  const says = `${x.propertyType ?? ""} ${x.title ?? ""}`;
+  const all = `${says} ${(x.features ?? []).join(" ")} ${x.description ?? ""}`;
+  return HOUSE.test(says) && !FLAT.test(all);
+}
+
 /** A top-floor probability far enough from 0.5 to act on. The site shows ≥ 0.7. */
 export const isConfident = (p: number) => p >= 0.7 || p <= 0.3;
 

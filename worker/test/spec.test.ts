@@ -224,8 +224,8 @@ describe("pages with several JSON-LD blocks", () => {
       "subjectOf":[{"@type":"MediaObject","name":"Floorplan","contentUrl":"/fp/1.jpg"},{"@type":"MediaObject","name":"Energy Performance Certificate","contentUrl":"/epc/1.jpg"}]},"offers":{"@type":"Offer","price":1800000}}</script>`;
 
   it("lets a json rule find its path in whichever block has it", () => {
-    const spec: Spec = { ...SPEC, fields: { address: { selector: "script[type='application/ld+json']", attr: "json", jsonPath: "mainEntity.address.streetAddress" } } };
-    expect(extractListing(html, "https://a.example/p/1", spec).address).toBe("Copers Cope Road");
+    const spec: Spec = { ...SPEC, fields: { title: { selector: "script[type='application/ld+json']", attr: "json", jsonPath: "mainEntity.address.streetAddress" } } };
+    expect(extractListing(html, "https://a.example/p/1", spec).title).toBe("Copers Cope Road");
   });
 
   it("falls back to the listing's block: nested address, longest description, floorplan", () => {
@@ -248,5 +248,19 @@ describe("JSON-LD from the agent, not the listing", () => {
     expect(formatAddress({ streetAddress: "Manor Road, Beckenham, BR3", postalCode: "BR3 5LE" })).toBe("Manor Road, Beckenham, BR3 5LE");
     expect(formatAddress({ streetAddress: "Manor Road, Beckenham, BR3", postalCode: "BR3" })).toBe("Manor Road, Beckenham, BR3");
     expect(formatAddress({})).toBeUndefined();
+  });
+});
+
+describe("postcodes from wherever the page gives them", () => {
+  it("uses the JSON-LD address when the rule's has no postcode, else the title", () => {
+    const ld = `<title>1 bedroom property for sale in Albemarle Road, Beckenham, BR3 (Ref bek260650)</title>
+      <script type="application/ld+json">{"@type":"RealEstateListing","mainEntity":{"@type":"House","address":{"streetAddress":"Albemarle Road","addressLocality":"Beckenham","postalCode":"BR3 5JZ"}}}</script>`;
+    const spec: Spec = { ...SPEC, fields: { address: { selector: "script[type='application/ld+json']", attr: "json", jsonPath: "mainEntity.address.streetAddress" } } };
+    const x = extractListing(ld, "https://a.example/p/1", spec);
+    expect(x.address).toBe("Albemarle Road, Beckenham, BR3 5JZ");
+    expect(x.postcode).toBe("BR3 5JZ");
+    const noLd = extractListing(`<title>1 bedroom property for sale in Albemarle Road, Beckenham, BR3 (Ref bek260650)</title><p class="a">Albemarle Road</p>`, "https://a.example/p/1", { ...SPEC, fields: { address: { selector: "p.a" } } });
+    expect(noLd.address).toBe("Albemarle Road");
+    expect(noLd.postcode).toBe("BR3");
   });
 });

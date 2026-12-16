@@ -5,7 +5,7 @@ import { fingerprint } from "./fingerprint";
 import { PASS_SCORE, findSearchUrl, learnSpec, specWorksFor } from "./learn";
 import { areaOutcodes, collectLinks, fetchListing, filterUrlsByArea, pageLinks, townInArea, urlGroups } from "./discover";
 import { renderPage } from "./render";
-import { classify, combineTop, isConfident, reliableFloor, type ClefModel } from "./classify";
+import { classify, combineTop, isConfident, obviousHouse, reliableFloor, type ClefModel } from "./classify";
 import { epcSaysTop, lookupBuilding } from "./epc";
 
 interface AgentRow {
@@ -18,8 +18,6 @@ interface AgentRow {
   status: string;
 }
 
-const HOUSE = /\b(house|bungalow|cottage|detached|terraced?|townhouse|plot|land)\b/i;
-const FLAT = /\b(flat|apartment|maisonette|penthouse|studio)\b/i;
 
 export default {
   async fetch(req, env): Promise<Response> {
@@ -200,9 +198,8 @@ async function processListing(env: Env, agentId: number, url: string) {
     return;
   }
 
-  const typeText = `${x.propertyType ?? ""} ${x.title ?? ""}`;
-  const obviousHouse = HOUSE.test(typeText) && !FLAT.test(typeText);
-  const relevant = forSale && inArea(env, x) && !obviousHouse;
+  const house = obviousHouse(x);
+  const relevant = forSale && inArea(env, x) && !house;
 
   let c: Awaited<ReturnType<typeof classify>> | undefined;
   let epcTop: boolean | null = null;
@@ -234,7 +231,7 @@ async function processListing(env: Env, agentId: number, url: string) {
       x.address ?? null,
       x.postcode ?? null,
       x.bedrooms ?? null,
-      c ? (c.isFlat >= 0.5 ? 1 : 0) : obviousHouse ? 0 : null,
+      c ? (c.isFlat >= 0.5 ? 1 : 0) : house ? 0 : null,
       x.description?.slice(0, 8000) ?? null,
       x.floorplan ?? null,
       x.image ?? null,

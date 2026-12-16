@@ -231,12 +231,14 @@ export function extractListing(html: string, url: string, spec?: Spec): Extracte
 
   const fb = genericFallbacks(root, url);
   const priceText = one("price");
-  const address = one("address") ?? fb.address;
+  // A rule that reads only the street ("Albemarle Road") loses the postcode the JSON-LD has.
+  const ruleAddress = one("address");
+  const address = ruleAddress && parsePostcode(ruleAddress) ? ruleAddress : fb.address && parsePostcode(fb.address) ? fb.address : ruleAddress ?? fb.address;
   const out: Extracted = {
     title: one("title") ?? fb.title,
     price: parsePrice(priceText) ?? fb.price,
     address,
-    postcode: parsePostcode(address),
+    postcode: parsePostcode(address) ?? parsePostcode(one("title") ?? fb.title),
     bedrooms: parseBedrooms(one("bedrooms")) ?? fb.bedrooms,
     description: bestText(one("description"), fb.description),
     features: many("features"),
