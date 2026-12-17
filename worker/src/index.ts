@@ -191,9 +191,9 @@ async function processListing(env: Env, agentId: number, url: string) {
   const prev = await env.DB.prepare("SELECT content_hash, classified_at FROM listings WHERE url = ?").bind(url).first<{ content_hash: string; classified_at: string | null }>();
   if (prev && prev.content_hash === hash && (prev.classified_at || !forSale)) {
     await env.DB.prepare(
-      "UPDATE listings SET last_seen = datetime('now'), for_sale = ?2, removed_at = CASE WHEN ?2 THEN NULL ELSE COALESCE(removed_at, datetime('now')) END WHERE url = ?1",
+      "UPDATE listings SET last_seen = datetime('now'), status = ?3, for_sale = ?2, removed_at = CASE WHEN ?2 THEN NULL ELSE COALESCE(removed_at, datetime('now')) END WHERE url = ?1",
     )
-      .bind(url, forSale ? 1 : 0)
+      .bind(url, forSale ? 1 : 0, x.status ?? null)
       .run();
     return;
   }
